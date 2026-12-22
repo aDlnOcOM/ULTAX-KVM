@@ -278,6 +278,7 @@ public partial class MainWindow
         string name = loadingDevices ? "Поиск устройств…" : device?.Name ?? "Нет устройств";
         var select = AddButton(row, name, () => { pickingDevice = !pickingDevice; Switch(View.Sound); });
         select.Width = 410;
+        row.SizeChanged += (_, e) => select.MaxWidth = Math.Max(120, e.NewSize.Width - 12);
         select.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         var dock = new DockPanel();
         var arrow = new TextBlock { Text = pickingDevice ? "⌃" : "⌄", Margin = new(12,0,0,0) };

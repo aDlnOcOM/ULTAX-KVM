@@ -7,6 +7,12 @@ public partial class MainWindow
 {
     internal static void CheckModeUI()
     {
+        var point = ScreenPointFromMessage(unchecked((int)0xFE20F880));
+        if (point.X != -1920 || point.Y != -480 ||
+            !OnMaximizeButton(new(23,22), new(46,46)) ||
+            OnMaximizeButton(new(23,3), new(46,46)) || OnMaximizeButton(new(46,20), new(46,46)))
+            throw new InvalidOperationException("Invalid caption hit test");
+        Console.WriteLine("PASS Windows 11 snap hit area, resize border and negative monitor coordinates");
         var window = new MainWindow(true);
         using var a = new Link(true, new SelfTest.FakeInput());
         a.EnableVideo(true);

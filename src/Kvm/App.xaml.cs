@@ -44,6 +44,15 @@ public partial class App : Application
             try
             {
                 ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                Console.WriteLine($"INFO Windows {Environment.OSVersion.Version} {RuntimeInformation.OSArchitecture}, " +
+                    $"{RuntimeInformation.FrameworkDescription} {RuntimeInformation.ProcessArchitecture}");
+                if (File.Exists(Path.Combine(AppContext.BaseDirectory, "coreclr.dll")))
+                {
+                    if (!Path.TrimEndingDirectorySeparator(RuntimeEnvironment.GetRuntimeDirectory()).Equals(
+                        Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory), StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("The packaged runtime was not loaded.");
+                    Console.WriteLine("PASS using the app-local .NET runtime");
+                }
                 var window = new MainWindow();
                 var handle = new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
                 if (handle == 0) throw new InvalidOperationException("Missing native window handle.");
@@ -98,15 +107,18 @@ public partial class App : Application
         Console.WriteLine("PASS control window layouts (manual and edge).");
         double minimum = double.PositiveInfinity;
         const int states = 43;
-        for (int i = 0; i < states * 2; ++i)
+        Size[] sizes = [new(1120,744), new(952,628), new(853,480), new(500,440)];
+        for (int i = 0; i < states * sizes.Length; ++i)
         {
             var window = new MainWindow(true);
             var content = (FrameworkElement)window.Content;
             window.PreviewPage(i % states);
-            var size = i >= states ? new Size(952, 628) : new Size(1120,744);
+            var size = sizes[i / states];
+            window.AdaptLayout(size);
             content.Measure(size);
             content.Arrange(new Rect(size));
             content.UpdateLayout();
+            window.CheckNavigation();
             int count = CheckVisuals(content, Colors.Black, ref minimum);
             if (count < 7) throw new InvalidOperationException("Missing navigation buttons.");
             if (i == 0)
@@ -125,7 +137,7 @@ public partial class App : Application
             encoder.Save(file);
         }
         Console.WriteLine($"PASS text on opaque backgrounds: minimum contrast {minimum:F2}:1.");
-        Console.WriteLine($"PASS {states * 2} layout checks (two sizes, {states} states).");
+        Console.WriteLine($"PASS {states * sizes.Length} layout checks ({sizes.Length} sizes, {states} states).");
     }
 
     private static double Luminance(Color color)

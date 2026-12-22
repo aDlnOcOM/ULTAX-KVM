@@ -246,6 +246,7 @@ public partial class MainWindow
         var setup = Section("Где находится второй ПК?",
             "Выберите сторону перехода с этого компьютера. Золотой экран обозначает этот ПК, зелёный — второй ПК.");
         var choices = new System.Windows.Controls.Primitives.UniformGrid { Columns = 5, Margin = new(-4,15,-4,0) };
+        choices.SizeChanged += (_, e) => choices.Columns = e.NewSize.Width < 490 ? 3 : 5;
         setup.Children.Add(choices);
         if (link is { Controller: true } && edge != Edge.Off) AddPauseButton(setup);
         foreach (var side in Enum.GetValues<Edge>())
@@ -254,7 +255,7 @@ public partial class MainWindow
             stack.Children.Add(SideIcon(side));
             stack.Children.Add(new TextBlock { Text = SideLabel(side), TextAlignment = TextAlignment.Center,
                 Margin = new(0,6,0,0) });
-            var choice = new Button { Content = stack, Margin = new(4,0,4,0), Padding = new(3,11,3,12) };
+            var choice = new Button { Content = stack, Margin = new(4,0,4,6), Padding = new(3,11,3,12) };
             AutomationProperties.SetName(choice, SideLabel(side) + (edge == side ? ", выбрано" : ""));
             if (side == edge)
             {

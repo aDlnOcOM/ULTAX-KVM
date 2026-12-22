@@ -1,7 +1,7 @@
 <Window x:Class="Ultax.MainWindow"
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:Ultax"
-  Title="ULTAX KVM" Icon="{StaticResource Logo}" Width="1120" Height="744" MinWidth="952" MinHeight="628"
+  Title="ULTAX KVM" Icon="{StaticResource Logo}" Width="1120" Height="744" MinWidth="500" MinHeight="440"
   WindowStartupLocation="CenterScreen" Style="{StaticResource {x:Type Window}}" WindowStyle="None"
   Background="#0E1013" TextOptions.TextFormattingMode="Ideal">
   <WindowChrome.WindowChrome>
@@ -9,13 +9,13 @@
   </WindowChrome.WindowChrome>
   <Border x:Name="Root" BorderThickness="1" BorderBrush="#373C45" Background="#0E1013">
     <Grid>
-      <Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition/><RowDefinition Height="36"/></Grid.RowDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition/><RowDefinition Height="Auto" MinHeight="36"/></Grid.RowDefinitions>
       <Border Background="#121418" BorderThickness="0,0,0,1" BorderBrush="{StaticResource Line}">
         <DockPanel>
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" WindowChrome.IsHitTestVisibleInChrome="True">
             <Button Style="{StaticResource Quiet}" Width="46" Click="Minimize" AutomationProperties.Name="Свернуть">
               <Path Stroke="#CAD0DA" Data="M0 5 H12"/></Button>
-            <Button Style="{StaticResource Quiet}" Width="46" Click="Maximize" AutomationProperties.Name="Развернуть или восстановить">
+            <Button x:Name="MaximizeButton" Style="{StaticResource Quiet}" Width="46" Click="Maximize" AutomationProperties.Name="Развернуть или восстановить">
               <Path Stroke="#CAD0DA" Data="M0 0 H11 V11 H0 Z"/></Button>
             <Button Style="{StaticResource Quiet}" Width="46" Click="Exit" AutomationProperties.Name="Закрыть">
               <Path Stroke="#CAD0DA" Data="M0 0 L11 11 M11 0 L0 11"/></Button>
@@ -23,14 +23,14 @@
           <StackPanel Orientation="Horizontal" Margin="21,0,0,0">
             <Image Width="25" Source="{StaticResource Logo}"/>
             <TextBlock Margin="10,0,0,0" FontWeight="Bold" FontSize="16">ULTAX <Run Foreground="#BCC2CC" FontWeight="Medium">KVM</Run></TextBlock>
-            <TextBlock Margin="12,1,0,0" FontSize="12" Foreground="{StaticResource Muted}">v0.1.0</TextBlock>
+            <TextBlock Margin="12,1,0,0" FontSize="12" Foreground="{StaticResource Muted}">v0.1.1</TextBlock>
           </StackPanel>
         </DockPanel>
       </Border>
       <Grid Grid.Row="1">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="205"/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <Grid.ColumnDefinitions><ColumnDefinition x:Name="Sidebar" Width="205"/><ColumnDefinition/></Grid.ColumnDefinitions>
         <Border BorderThickness="0,0,1,0" BorderBrush="{StaticResource Line}" Background="#121418">
-          <DockPanel Margin="13,24,13,14">
+          <DockPanel x:Name="Navigation" Margin="13,24,13,14">
             <StackPanel DockPanel.Dock="Bottom">
               <Button x:Name="HelpNav" Style="{StaticResource Navigation}" Click="HelpClick" AutomationProperties.Name="Справка">
                 <StackPanel Orientation="Horizontal">
@@ -39,6 +39,7 @@
                 </StackPanel>
               </Button>
             </StackPanel>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
             <StackPanel>
               <Button x:Name="HomeNav" Style="{StaticResource Navigation}" Click="HomeClick" AutomationProperties.Name="Обзор">
                 <StackPanel Orientation="Horizontal">
@@ -89,10 +90,11 @@
                 </StackPanel>
               </Button>
             </StackPanel>
+            </ScrollViewer>
           </DockPanel>
         </Border>
-        <Grid Grid.Column="1" Margin="32,25,32,26">
-          <Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition Height="23"/><RowDefinition/></Grid.RowDefinitions>
+        <Grid x:Name="Workspace" Grid.Column="1" Margin="32,25,32,26">
+          <Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition x:Name="TitleGap" Height="23"/><RowDefinition/></Grid.RowDefinitions>
           <DockPanel>
             <Button x:Name="Action" Style="{StaticResource Primary}" Click="ActionClick" DockPanel.Dock="Right" VerticalAlignment="Center" AutomationProperties.Name="Подключить ПК">
               <StackPanel Orientation="Horizontal"><Path x:Name="ActionGlyph" Data="M8,2 V14 M2,8 H14" Width="16" Height="16" Stroke="#19150E" StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center"/>
@@ -101,8 +103,9 @@
             </Button>
             <TextBlock x:Name="PageTitle" Style="{StaticResource Heading}">Рабочее место</TextBlock>
           </DockPanel>
-          <Grid x:Name="Dashboard" Grid.Row="2">
-            <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="18"/><RowDefinition Height="170"/></Grid.RowDefinitions>
+          <ScrollViewer x:Name="Dashboard" Grid.Row="2" VerticalScrollBarVisibility="Auto" Focusable="False">
+          <Grid x:Name="Overview" MinHeight="418" Height="{Binding ViewportHeight, ElementName=Dashboard}">
+            <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="18"/><RowDefinition x:Name="DetailsHeight" Height="170"/></Grid.RowDefinitions>
             <Border Style="{StaticResource Card}" Background="#12151A" ClipToBounds="True">
               <Grid>
                 <local:GridPaper IsHitTestVisible="False" Margin="1"/>
@@ -113,7 +116,7 @@
                       <TextBlock x:Name="ModeText" FontSize="12" FontWeight="Medium" Foreground="{StaticResource Good}">Локальный режим</TextBlock>
                     </StackPanel>
                   </Border>
-                  <TextBlock DockPanel.Dock="Left" Style="{StaticResource Title}">Схема устройств</TextBlock>
+                  <TextBlock x:Name="DiagramTitle" DockPanel.Dock="Left" Style="{StaticResource Title}">Схема устройств</TextBlock>
                   <Button x:Name="EdgeLink" Style="{StaticResource Quiet}" HorizontalAlignment="Left"
                       Margin="12,-3,0,-3" FontSize="12" Click="EdgesClick" Padding="9,5"/>
                 </DockPanel>
@@ -136,8 +139,9 @@
                 </Grid>
               </Grid>
             </Border>
-            <Grid Grid.Row="2">
+            <Grid Grid.Row="2" x:Name="Details">
               <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="18"/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="0"/><RowDefinition Height="0"/></Grid.RowDefinitions>
               <Border Style="{StaticResource Card}" Padding="21,15,19,15">
                 <Grid>
                   <Grid.RowDefinitions><RowDefinition Height="29"/><RowDefinition Height="10"/><RowDefinition/><RowDefinition Height="1"/><RowDefinition/></Grid.RowDefinitions>
@@ -162,7 +166,7 @@
                   </DockPanel>
                 </Grid>
               </Border>
-              <Border Grid.Column="2" Style="{StaticResource Card}" Padding="21,15,19,15">
+              <Border x:Name="NetworkCard" Grid.Column="2" Style="{StaticResource Card}" Padding="21,15,19,15">
                 <Grid>
                   <Grid.RowDefinitions><RowDefinition Height="29"/><RowDefinition Height="10"/><RowDefinition/><RowDefinition Height="1"/><RowDefinition/></Grid.RowDefinitions>
                   <DockPanel>
@@ -184,21 +188,24 @@
               </Border>
             </Grid>
           </Grid>
+          </ScrollViewer>
           <ScrollViewer Grid.Row="2" x:Name="Page" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Focusable="False">
             <StackPanel x:Name="Body" Margin="3,3,6,5"/>
           </ScrollViewer>
         </Grid>
       </Grid>
       <Border Grid.Row="2" Background="#121418" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0">
-        <DockPanel Margin="22,0,22,0">
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <DockPanel x:Name="StatusBar" Margin="22,0,22,0">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" x:Name="SecurityStatus">
             <Path Stroke="#A7AFBB" StrokeThickness="1.4" VerticalAlignment="Center" Data="M0,5 H12 V13 H0 Z M2.5,5 V3.5 A3.5,3.5 0 0 1 9.5,3.5 V5" Margin="0,0,7,0"/>
             <TextBlock x:Name="SecureText" FontSize="12" Foreground="{StaticResource Muted}">Нет соединения</TextBlock>
           </StackPanel>
-          <Button x:Name="ShareBadge" DockPanel.Dock="Right" Click="ClipboardClick" Style="{StaticResource Quiet}" Foreground="{StaticResource Good}" FontSize="12" Margin="8,3,12,3" Padding="8,2" Visibility="Collapsed"/>
-          <Button x:Name="AudioBadge" DockPanel.Dock="Right" Click="AudioClick" Style="{StaticResource Quiet}" Foreground="{StaticResource Gold}" FontSize="12" Margin="8,3,12,3" Padding="8,2" Visibility="Collapsed"/>
-          <Button x:Name="VideoBadge" DockPanel.Dock="Right" Click="VideoClick" Style="{StaticResource Quiet}" Foreground="{StaticResource Gold}" FontSize="12" Margin="8,3,12,3" Padding="8,2" Visibility="Collapsed"/>
-          <TextBlock FontSize="12" x:Name="Footer" Foreground="#BEC7D3" AutomationProperties.LiveSetting="Polite"/>
+          <WrapPanel x:Name="Badges" DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <Button x:Name="VideoBadge" MinHeight="26" Click="VideoClick" Style="{StaticResource Quiet}" Foreground="{StaticResource Gold}" FontSize="12" Margin="8,3,12,3" Padding="8,2" Visibility="Collapsed"/>
+            <Button x:Name="AudioBadge" MinHeight="26" Click="AudioClick" Style="{StaticResource Quiet}" Foreground="{StaticResource Gold}" FontSize="12" Margin="8,3,12,3" Padding="8,2" Visibility="Collapsed"/>
+            <Button x:Name="ShareBadge" MinHeight="26" Click="ClipboardClick" Style="{StaticResource Quiet}" Foreground="{StaticResource Good}" FontSize="12" Margin="8,3,12,3" Padding="8,2" Visibility="Collapsed"/>
+          </WrapPanel>
+          <TextBlock FontSize="12" x:Name="Footer" Foreground="#BEC7D3" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" MaxHeight="56" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
         </DockPanel>
       </Border>
     </Grid>

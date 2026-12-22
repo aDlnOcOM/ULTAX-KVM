@@ -88,6 +88,7 @@ public partial class MainWindow
     {
         var box = new TextBox { Tag = title, Text = value, Width = width, MaxLength = length,
             Margin = new(0,0,12,0), ToolTip = title };
+        row.SizeChanged += (_, e) => box.MaxWidth = Math.Max(50, e.NewSize.Width - 12);
         AutomationProperties.SetName(box, title);
         row.Children.Add(box);
         return box;

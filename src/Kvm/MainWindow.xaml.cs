@@ -50,6 +50,7 @@ public partial class MainWindow : Window
             new((id, mask, vk) => DesktopInput.RegisterHotKey(hwnd, id, mask, vk),
             id => DesktopInput.UnregisterHotKey(hwnd, id));
         InitializeComponent();
+        Root.SizeChanged += (_, e) => AdaptLayout(e.NewSize);
         HomeNav.TabIndex = 0;
         ConnectNav.TabIndex = 1;
         ProfilesNav.TabIndex = 2;
@@ -81,7 +82,6 @@ public partial class MainWindow : Window
             HwndSource.FromHwnd(hwnd)?.AddHook(Messages);
             Height = Math.Max(MinHeight, Math.Min(Height, SystemParameters.WorkArea.Height-20));
             Width = Math.Max(MinWidth, Math.Min(Width, SystemParameters.WorkArea.Width-20));
-            MaxHeight = SystemParameters.WorkArea.Height;
             ReloadEdgeMap();
             RefreshKey();
         };
@@ -133,6 +133,15 @@ public partial class MainWindow : Window
 
     private nint Messages(nint win, int message, nint w, nint l, ref bool handled)
     {
+        const int wmNcHitTest = 0x84, htMaxButton = 9;
+        if (message == wmNcHitTest && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) &&
+            MaximizeButton.IsVisible && OnMaximizeButton(
+                MaximizeButton.PointFromScreen(ScreenPointFromMessage(l)), MaximizeButton.RenderSize))
+        {
+            // Let Windows 11 handle the caption button and show its snap menu.
+            handled = true;
+            return htMaxButton;
+        }
         if (message == 0x031D && listening) LocalCopy(false);
         if (message == 0x312 && hotkeys.IsMode(w))
         {
@@ -206,6 +215,7 @@ public partial class MainWindow : Window
         bool connected = link != null;
         bool active = connected && link!.Active;
         Action.Visibility = Dashboard.Visibility = home ? Visibility.Visible : Visibility.Collapsed;
+        if (home) Dashboard.ScrollToTop();
         Page.Visibility = home ? Visibility.Collapsed : Visibility.Visible;
         bool presenting = link?.Video.Busy == true;
         ActionText.Text = presenting || DisplayPending ? "К трансляции" : connected ? (controller ? "Управлять ПК" : "Открыть сеанс") :
@@ -270,7 +280,9 @@ public partial class MainWindow : Window
     private StackPanel Section(string title, string body)
     {
         var panel = new StackPanel();
-        panel.Children.Add(Text(title, "Title"));
+        var heading = Text(title, "Title");
+        heading.TextWrapping = TextWrapping.Wrap;
+        panel.Children.Add(heading);
         var note = Text(body);
         note.Margin = new(0,8,0,0);
         panel.Children.Add(note);
@@ -279,16 +291,16 @@ public partial class MainWindow : Window
         return panel;
     }
 
-    private static StackPanel Row(Panel panel)
+    private static WrapPanel Row(Panel panel)
     {
-        var row = new StackPanel {Orientation = Orientation.Horizontal, Margin = new(0,17,0,0)};
+        var row = new WrapPanel { Margin = new(0,13,0,-4) };
         panel.Children.Add(row);
         return row;
     }
 
     private Button AddButton(Panel panel, string label, Action callback, bool primary = false)
     {
-        var button = new Button {Content = label, Margin = new(0,0,12,0), MinHeight = 42,
+        var button = new Button {Content = label, Margin = new(0,4,12,4), MinHeight = 42,
             Style = (Style)FindResource(primary ? "Primary" : typeof(Button))};
         button.Click += (_,_) => callback();
         panel.Children.Add(button);
@@ -363,6 +375,7 @@ public partial class MainWindow : Window
                     "Подтвердите, что вы подключаетесь к нужному компьютеру. Все пять групп должны совпадать." :
                     "После подтверждения второй компьютер сможет управлять вашей мышью и клавиатурой до отключения. Проверьте все пять групп.");
                 var display = Text(code, "Heading");
+                display.TextWrapping = TextWrapping.Wrap;
                 display.Margin = new(0,22,0,8);
                 display.Foreground = Paint.B("#F2C681");
                 box.Children.Add(display);
@@ -406,7 +419,9 @@ public partial class MainWindow : Window
         }
         AddButton(row, "Подключиться", Dial, true);
         field.KeyDown += (_,e) => { if (e.Key == Key.Enter) { e.Handled = true; Dial(); } };
-        var client = Section("Принимать управление", "Выберите адрес этого ПК и включите приём. Подключение потребует вашего подтверждения.");
+        var client = Section("Принимать управление", addresses.Length == 0
+            ? "Локальный IPv4-адрес не найден. Проверьте сеть Windows и нажмите «Обновить адреса»."
+            : "Выберите адрес этого ПК и включите приём. Подключение потребует вашего подтверждения.");
         var second = Row(client);
         var addr = Text(address, "Title");
         addr.Width = 190;
