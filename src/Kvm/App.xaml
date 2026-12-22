@@ -188,7 +188,7 @@
                     <Border x:Name="Box" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4">
                         <Grid>
                             <TextBlock Name="Hint" Foreground="{StaticResource Muted}" VerticalAlignment="Center"
-                               Text="IP-адрес второго ПК" FontSize="14" Margin="12,0" IsHitTestVisible="False" Visibility="Collapsed"/>
+                               Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" FontSize="14" Margin="12,0" IsHitTestVisible="False" Visibility="Collapsed"/>
                             <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/>
                         </Grid>
                     </Border>

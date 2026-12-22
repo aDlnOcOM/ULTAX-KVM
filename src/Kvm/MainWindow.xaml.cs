@@ -19,7 +19,7 @@ public partial class MainWindow : Window
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
 
-    private enum View { Home, Connection, Options, Help, Edges }
+    private enum View { Home, Connection, Options, Help, Edges, Profiles, Clipboard }
     private View current;
     private IPAddress[] addresses;
     private int selectedIp;
@@ -48,14 +48,16 @@ public partial class MainWindow : Window
         InitializeComponent();
         HomeNav.TabIndex = 0;
         ConnectNav.TabIndex = 1;
-        EdgesNav.TabIndex = 2;
-        OptionsNav.TabIndex = 3;
-        HelpNav.TabIndex = 4;
-        Action.TabIndex = 5;
-        EdgeLink.TabIndex = 6;
-        OtherMonitor.TabIndex = 7;
+        ProfilesNav.TabIndex = 2;
+        EdgesNav.TabIndex = 3;
+        OptionsNav.TabIndex = 4;
+        ClipboardNav.TabIndex = 5;
+        HelpNav.TabIndex = 6;
+        Action.TabIndex = 7;
+        EdgeLink.TabIndex = 8;
+        OtherMonitor.TabIndex = 9;
         addresses = preview ? [IPAddress.Parse("192.168.1.24")] : Lan.Addresses();
-        if (!preview) LoadOptions();
+        if (!preview) LoadProfiles();
         LocalName.Text = preview ? "DESKTOP-A" : Environment.MachineName;
         Port.Text = Lan.Port.ToString();
         LeftMonitor.Number = 1;
@@ -117,42 +119,9 @@ public partial class MainWindow : Window
         if (e.Mode == PowerModes.Suspend) Dispatcher.InvokeAsync(() => Cancel("Переход в спящий режим."));
     }
 
-    private void LoadOptions()
-    {
-        try
-        {
-            bool migrate = !File.Exists(SettingsFile);
-            var source = migrate ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "AxisKVM", "settings.txt") : SettingsFile;
-            if (!File.Exists(source)) return;
-            string[] settings = File.ReadAllLines(source);
-            if (settings.Length < 2) return;
-            if (int.TryParse(settings[0], out int k) && k is >= 6 and <= 10) key = k;
-            if (int.TryParse(settings[1], out int s) && s is >= 25 and <= 200) speed = s / 100.0;
-            if (!migrate && settings.Length == 4 && Enum.TryParse<Edge>(settings[2], out var side)
-                && Enum.IsDefined(side) && int.TryParse(settings[3], out var dwell) && Crossing.ValidDelay(dwell))
-            {
-                edge = side;
-                edgeDelay = dwell;
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { status = "Не удалось прочитать настройки."; }
-    }
-
-    private void SaveOptions()
-    {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)!);
-            File.WriteAllLines(SettingsFile, [key.ToString(), ((int)Math.Round(speed * 100)).ToString(),
-                edge.ToString(), edgeDelay.ToString()]);
-            Footer.Text = "Настройки сохранены на этом ПК";
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Footer.Text = "Настройки действуют только до выхода."; }
-    }
-
     private nint Messages(nint win, int message, nint w, nint l, ref bool handled)
     {
+        if (message == 0x031D && listening) LocalCopy(false);
         if (message == 0x312 && w == 1)
         {
             handled = true;
@@ -166,7 +135,7 @@ public partial class MainWindow : Window
     private void RefreshKey()
     {
         if (registered) DesktopInput.UnregisterHotKey(hwnd, 1);
-        registered = link != null && DesktopInput.RegisterHotKey(hwnd, 1, 0x4003, (uint)(111 + key));
+        registered = link != null && DesktopInput.RegisterHotKey(hwnd, 1, (uint)(0x4000 | modifiers), (uint)(111 + key));
         if (link != null && !registered) Footer.Text = "Сочетание занято. Выберите другую клавишу в разделе «Управление».";
     }
 
@@ -179,6 +148,8 @@ public partial class MainWindow : Window
     private void OptionsClick(object sender, RoutedEventArgs e) => Switch(View.Options);
     private void EdgesClick(object sender, RoutedEventArgs e) => Switch(View.Edges);
     private void HelpClick(object sender, RoutedEventArgs e) => Switch(View.Help);
+    private void ProfilesClick(object sender, RoutedEventArgs e) => Switch(View.Profiles);
+    private void ClipboardClick(object sender, RoutedEventArgs e) => Switch(View.Clipboard);
     private void CopyIp(object sender, RoutedEventArgs e)
     {
         if (addresses.Length == 0) { Footer.Text = "Подключите ПК к локальной сети."; return; }
@@ -195,11 +166,12 @@ public partial class MainWindow : Window
     private void Switch(View next)
     {
         current = next;
-        var pages = new[] {HomeNav, ConnectNav, OptionsNav, HelpNav, EdgesNav};
+        var pages = new[] {HomeNav, ConnectNav, OptionsNav, HelpNav, EdgesNav, ProfilesNav, ClipboardNav};
         for (int i = 0; i < pages.Length; ++i) pages[i].Tag = (int)next == i ? "Current" : null;
         PageTitle.Text = next switch
         {
             View.Connection => "Подключение", View.Options => "Управление",
+            View.Profiles => "Профили устройств", View.Clipboard => "Буфер обмена",
             View.Help => "Справка", View.Edges => "Расположение экранов", _ => "Рабочее место"
         };
         bool home = next == View.Home;
@@ -214,6 +186,8 @@ public partial class MainWindow : Window
         AutomationProperties.SetName(OtherMonitor, ActionText.Text);
         Ip.Text = address;
         ShortcutText.Text = "F" + key;
+        FirstMod.Text = modifiers == 5 ? "Alt" : "Ctrl";
+        SecondMod.Text = modifiers == 3 ? "Alt" : "Shift";
         bool receiving = connected && !controller;
         UpdateDiagram(receiving);
         ShortcutAction.Text = receiving ? "Отключить ПК" : "Переключить ПК";
@@ -225,12 +199,18 @@ public partial class MainWindow : Window
         Wire.InvalidateVisual();
         ModeText.Text = connected ? (active ? "Удалённое управление" : "Соединение активно") :
             connecting != null ? "Подключение" : "Локальный режим";
-        PeerName.Text = connected ? peerName : "Второй компьютер";
+        var alias = book.Devices.GetValueOrDefault(selectedId)?.Label;
+        PeerName.Text = connected ? alias ?? peerName : "Второй компьютер";
+        PeerName.ToolTip = connected ? peerName : null;
         PeerInfo.Text = connected ? (controller ? "Управляемый ПК" : "Управляющий ПК") :
             connecting != null ? "Ожидание" : "Не подключён";
+        if (connected && alias != null && alias != peerName) PeerInfo.Text = peerName + "  ·  " + PeerInfo.Text;
         Footer.Text = active ? (controller ? "Ввод на " : "Ввод от ") + peerName :
             status.Length > 0 ? status : "Ввод на этом ПК";
         SecureText.Text = connected ? $"Защищено  ·  {protocol}" : "Нет соединения";
+        UpdateSharingIndicator();
+        clipFeedback = null;
+        if (next is View.Options or View.Edges) Footer.Text = "Профиль · " + ProfileName;
         selectedOption = null;
         selectedSide = selectedDelay = null;
         Body.Children.Clear();
@@ -238,6 +218,8 @@ public partial class MainWindow : Window
         if (next == View.Connection) RenderConnection();
         if (next == View.Options) RenderOptions();
         if (next == View.Edges) RenderEdges();
+        if (next == View.Clipboard) RenderClipboard();
+        if (next == View.Profiles) RenderProfiles();
         if (next == View.Help) RenderHelp();
     }
 
@@ -275,30 +257,21 @@ public partial class MainWindow : Window
     {
         var p = Section("Переключение управления",
             "На управляющем ПК сочетание передаёт ввод и возвращает его обратно. На принимающем ПК оно разрывает соединение.");
+        var combo = Row(p);
+        foreach (int mask in new[] { 3, 6, 5 })
+        {
+            var b = AddButton(combo, Chord(mask), () => SetShortcut(mask, key), mask == modifiers);
+            AutomationProperties.SetName(b, Chord(mask) + (mask == modifiers ? ", выбрано" : ""));
+        }
         var row = Row(p);
         for (int i = 6; i <= 10; ++i)
         {
             int k = i;
-            var b = AddButton(row, "F" + k, () =>
-            {
-                int previous = key;
-                key = k;
-                RefreshKey();
-                if (!registered && link != null)
-                {
-                    key = previous;
-                    RefreshKey();
-                    Footer.Text = "Сочетание занято. Выберите другую клавишу.";
-                    return;
-                }
-                Switch(View.Options);
-                selectedOption?.Focus();
-                SaveOptions();
-            }, k == key);
+            var b = AddButton(row, "F" + k, () => SetShortcut(modifiers, k), k == key);
             if (k == key) selectedOption = b;
-            AutomationProperties.SetName(b, "Ctrl + Alt + F" + k + (k == key ? ", выбрано" : ""));
+            AutomationProperties.SetName(b, Chord(modifiers) + " + F" + k + (k == key ? ", выбрано" : ""));
         }
-        p.Children.Add(new TextBlock {Text = $"Ctrl + Alt + F{key}     ·     Esc всегда возвращает ввод из окна управления",
+        p.Children.Add(new TextBlock {Text = $"{Shortcut}     ·     Esc всегда возвращает ввод из окна управления",
             Margin = new(0,15,0,0), TextWrapping = TextWrapping.Wrap});
         var mouse = Section("Скорость указателя", "Множитель движения мыши на втором ПК. Системные настройки Windows сохраняются.");
         var line = Row(mouse);
@@ -320,9 +293,10 @@ public partial class MainWindow : Window
         {
             var box = Section(peerName + "   ·   " + protocol, controller ?
                 "Этот компьютер управляет вторым ПК. Ввод передаётся только из активного окна управления." :
-                $"Вы разрешили этому ПК управление. Для немедленного отключения нажмите Ctrl + Alt + F{key} или кнопку ниже.");
+                $"Вы разрешили этому ПК управление. Для немедленного отключения нажмите {Shortcut} или кнопку ниже.");
             var buttons = Row(box);
             if (controller) AddButton(buttons, "Управлять ПК", () => _ = StartControl(), true);
+            AddButton(buttons, "Буфер обмена", () => Switch(View.Clipboard));
             AddButton(buttons, "Отключить", () => Cancel("Соединение закрыто."));
             return;
         }
@@ -359,7 +333,7 @@ public partial class MainWindow : Window
         }
         var connect = Section("Управлять вторым ПК", "Сначала включите приём на втором компьютере. Затем укажите его локальный IPv4-адрес.");
         var row = Row(connect);
-        var field = new TextBox {Text = destination, MaxLength = 15, Width = 229, Margin = new(0,0,12,0), ToolTip = "Например, 192.168.1.21"};
+        var field = new TextBox {Text = destination, Tag = "IP-адрес второго ПК", MaxLength = 15, Width = 229, Margin = new(0,0,12,0), ToolTip = "Например, 192.168.1.21"};
         AutomationProperties.SetName(field,"IP-адрес второго ПК");
         field.TextChanged += (_,_) => destination = field.Text;
         row.Children.Add(field);
@@ -412,7 +386,7 @@ public partial class MainWindow : Window
             attempt.CancelAfter(TimeSpan.FromSeconds(initiating ? 12 : 120));
             using var socket = await Lan.Open(ip, initiating, ct);
             attempt.CancelAfter(TimeSpan.FromSeconds(70));
-            var pair = await Task.Run(() => Pairing.Authenticate(socket, initiating, async fingerprint =>
+            var pair = await Task.Run(() => Pairing.Authenticate(socket, initiating, book.LocalId, async fingerprint =>
             {
                 var decision = await Dispatcher.InvokeAsync(() =>
                 {
@@ -433,8 +407,13 @@ public partial class MainWindow : Window
             status = "";
             peerName = pair.Name;
             protocol = stream.SslProtocol == SslProtocols.Tls13 ? "TLS 1.3" : "TLS 1.2";
-            using var session = new Link(initiating, new DesktopInput());
+            priorId = selectedId;
+            book.Remember(pair.Device, peerName, ((IPEndPoint)socket.Client.RemoteEndPoint!).Address.ToString());
+            SelectProfile(pair.Device);
+            if (!Persist()) status = "Профиль действует только до выхода.";
+            using var session = new Link(initiating, new DesktopInput(), NativeClip.GetClipboardSequenceNumber);
             link = session;
+            ConnectClipboard(session);
             ConnectEdges(session);
             session.Changed += on => Dispatcher.InvokeAsync(() =>
             {
@@ -442,7 +421,8 @@ public partial class MainWindow : Window
                 if (on && initiating) control?.Granted(peerName);
                 if (!initiating) ShowWarning(on);
                 RefreshEdgeTimer();
-                Switch(current);
+                if (current is View.Home or View.Connection) Switch(current);
+                else Footer.Text = on ? (initiating ? "Ввод на " : "Ввод от ") + peerName : "Ввод на этом ПК";
             });
             Switch(initiating ? View.Home : View.Connection);
             RefreshKey();
@@ -474,6 +454,8 @@ public partial class MainWindow : Window
         connecting = null;
         var session = link;
         link = null;
+        StopSharing();
+        if (session != null) SelectProfile(priorId);
         RefreshEdgeTimer();
         approval?.TrySetCanceled();
         approval = null;
@@ -535,7 +517,7 @@ public partial class MainWindow : Window
                 RefreshEdgeTimer();
                 if (capture.FocusDenied)
                 {
-                    Footer.Text = $"Windows не передала фокус. Нажмите Ctrl + Alt + F{key}.";
+                    Footer.Text = $"Windows не передала фокус. Нажмите {Shortcut}.";
                     if (passage is Crossing denied) ShowPrompt(session, denied);
                 }
                 else if (passage is Crossing crossing && capture.RequestId != 0)
@@ -555,6 +537,25 @@ public partial class MainWindow : Window
             approval = new(TaskCreationOptions.RunContinuationsAsynchronously);
             connecting = new();
             Switch(View.Connection);
+        }
+        else if (page == 11 || page == 12 || page == 13)
+        {
+            var device = Guid.NewGuid();
+            book.Remember(device, "LAPTOP-B", "192.168.1.21");
+            book.Devices[device] = book.Devices[device] with { Label = "Рабочий ноутбук", Options = new(Side: Edge.Right) };
+            book.Remember(Guid.NewGuid(), "STUDIO-PC", "192.168.1.28");
+            SelectProfile(device);
+            if (page != 12)
+            {
+                link = new Link(true, new DesktopInput());
+                controller = true;
+                peerName = "LAPTOP-B";
+                protocol = "TLS 1.3";
+                link.SetAccess(Share.Both);
+                link.Receive(new(Op.ClipMode, 1, (int)Share.Both));
+                clipNote = "Текст доставлен.";
+            }
+            Switch(page == 11 ? View.Clipboard : page == 12 ? View.Profiles : View.Home);
         }
         else if (page == 5 || page >= 7)
         {
@@ -577,8 +578,9 @@ public partial class MainWindow : Window
     {
         Section("1. Подготовьте второй ПК", "Запустите ULTAX KVM на обоих ПК в одной локальной сети. На втором ПК откройте «Подключение». Выберите «Принимать управление».");
         Section("2. Подключитесь с этого ПК", "Введите IP-адрес второго ПК. Сверьте все пять групп кода на двух экранах. Подтвердите совпадение на обоих ПК.");
-        Section("3. Передайте ввод", $"Нажмите «Управлять ПК» или Ctrl + Alt + F{key}. Дождитесь надписи «Управление на…». Нажмите Esc для возврата. Приложение не передаёт изображение и звук.");
+        Section("3. Передайте ввод", $"Нажмите «Управлять ПК» или {Shortcut}. Дождитесь надписи «Управление на…». Нажмите Esc для возврата. Приложение не передаёт изображение и звук.");
         Section("4. Включите переход через край", "На управляющем ПК откройте «Экраны». Выберите сторону второго ПК. Задержите курсор у этого края. Для возврата используйте противоположный край второго экрана или Esc.");
+        Section("5. Настройте общий буфер", "На обоих ПК откройте «Буфер обмена». Разрешите отправку на одном ПК и приём на другом. Скопируйте текст и дождитесь подтверждения доставки перед вставкой.");
         Section("Если соединения нет", $"Проверьте выбранный адрес и доступность TCP-порта {Lan.Port} в частной сети. Проверьте разрешение приложения в брандмауэре Windows. Для новой попытки запустите приём заново.");
     }
 }

@@ -63,7 +63,7 @@ public partial class App : Application
         }
         Console.WriteLine("PASS control window layouts (manual and edge).");
         double minimum = double.PositiveInfinity;
-        const int states = 11;
+        const int states = 14;
         for (int i = 0; i < states * 2; ++i)
         {
             var window = new MainWindow(true);

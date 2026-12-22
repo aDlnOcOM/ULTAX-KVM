@@ -5,7 +5,7 @@ using System.Security.Authentication;
 
 namespace Ultax;
 
-internal static class SelfTest
+internal static partial class SelfTest
 {
     private sealed class FakeInput : IInput
     {
@@ -126,8 +126,10 @@ internal static class SelfTest
         await a.ConnectAsync((IPEndPoint)listener.LocalEndpoint, ct);
         using var b = await listener.AcceptTcpClientAsync(ct);
         string? first = null, second = null;
-        var left = Pairing.Authenticate(a, true, code => { first = code; return Task.FromResult(true); }, ct);
-        var right = Pairing.Authenticate(b, false, code => { second = code; return Task.FromResult(approve); }, ct);
+        var leftId = Guid.NewGuid();
+        var rightId = Guid.NewGuid();
+        var left = Pairing.Authenticate(a, true, leftId, code => { first = code; return Task.FromResult(true); }, ct);
+        var right = Pairing.Authenticate(b, false, rightId, code => { second = code; return Task.FromResult(approve); }, ct);
         try { await Task.WhenAll(left, right); }
         catch (PairingRejected) when (!approve)
         {
@@ -135,13 +137,14 @@ internal static class SelfTest
             return;
         }
         Verify(approve && first != null && first == second, "matching certificate fingerprints");
+        Verify(left.Result.Device == rightId && right.Result.Device == leftId, "paired device IDs");
         using var outgoing = left.Result.Stream;
         using var incoming = right.Result.Stream;
         Verify(outgoing.SslProtocol is SslProtocols.Tls13 or SslProtocols.Tls12 &&
             incoming.IsMutuallyAuthenticated, "mutual " + outgoing.SslProtocol);
         var sink = new FakeInput();
-        using var source = new Link(true, new FakeInput());
-        using var target = new Link(false, sink);
+        using var source = new Link(true, new FakeInput(), () => 41);
+        using var target = new Link(false, sink, () => 42);
         if (silent)
         {
             var run = target.Run(incoming, ct);
@@ -161,6 +164,7 @@ internal static class SelfTest
         }
         var send = source.Run(outgoing, ct);
         var receive = target.Run(incoming, ct);
+        await CheckClipboard(source, target, ct);
         source.Send(Op.Key, 10, 1);
         source.Request();
         await Until(() => source.Active, ct);
@@ -185,6 +189,8 @@ internal static class SelfTest
 
     internal static async Task Run()
     {
+        CheckProfiles();
+        CheckClipboardConflicts();
         CheckEdges();
         Verify(DesktopInput.UltaxValidate(Op.Key, 30, 1) == 1 &&
                DesktopInput.UltaxValidate(Op.Key, 1, 1) == 0 &&

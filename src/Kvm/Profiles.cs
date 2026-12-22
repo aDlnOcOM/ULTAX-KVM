@@ -1,0 +1,81 @@
+using System.IO;
+using System.Net;
+using System.Text.Json;
+
+namespace Ultax;
+
+internal sealed record Settings(int Key = 8, int Speed = 100, Edge Side = Edge.Off, int Delay = 200,
+    int Guard = 32, int From = 0, int To = 100, int Modifiers = 3, string Exclusions = "")
+{
+    internal bool Valid => Key is >= 6 and <= 10 && Speed is >= 25 and <= 200 && Enum.IsDefined(Side) &&
+        Crossing.ValidDelay(Delay) && Crossing.ValidZone(Guard, From, To) && Modifiers is 3 or 5 or 6 &&
+        ValidExclusions(Exclusions);
+
+    internal static bool ValidExclusions(string? list) => list is { Length: <= 512 } &&
+        !list.Any(char.IsControl) && list.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .All(name => name.Length > 4 && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0);
+
+    internal static bool Excludes(string list, string executable) =>
+        list.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Contains(executable, StringComparer.OrdinalIgnoreCase);
+
+    internal static Settings Legacy(string[] lines)
+    {
+        if (lines.Length < 2 || !int.TryParse(lines[0], out int key) || !int.TryParse(lines[1], out int speed))
+            return new();
+        var value = new Settings(key, speed);
+        if (lines.Length == 4 && Enum.TryParse<Edge>(lines[2], out var side) && int.TryParse(lines[3], out int delay))
+            value = value with { Side = side, Delay = delay };
+        return value.Valid ? value : new();
+    }
+}
+
+internal sealed record Device(string Host, string Label, string Address, Settings Options)
+{
+    internal bool Valid => Host is { Length: > 0 and <= 63 } && !Host.Any(char.IsControl) &&
+        Label is { Length: > 0 and <= 63 } && !Label.Any(char.IsControl) &&
+        (Address == "" || IPAddress.TryParse(Address, out var ip) && Lan.Private(ip) && ip.ToString() == Address) &&
+        Options is { Valid: true };
+}
+
+// IDs match preferences only. Every connection still requires interactive pairing.
+internal sealed class Profiles
+{
+    public Guid LocalId { get; init; } = Guid.NewGuid();
+    public Settings Defaults { get; set; } = new();
+    public Dictionary<Guid, Device> Devices { get; init; } = new();
+    private static readonly JsonSerializerOptions Format = new() { WriteIndented = true };
+
+    internal void Remember(Guid id, string name, string address)
+    {
+        var previous = Devices.GetValueOrDefault(id);
+        var record = new Device(name, previous?.Label ?? name, address, previous?.Options ?? Defaults);
+        if (id == Guid.Empty || id == LocalId || !record.Valid) throw new InvalidDataException("Invalid profile.");
+        Devices[id] = record;
+    }
+
+    private void Validate()
+    {
+        if (LocalId == Guid.Empty || Defaults is not { Valid: true } || Devices == null ||
+            Devices.Any(p => p.Key == Guid.Empty || p.Key == LocalId || p.Value is not { Valid: true }))
+            throw new InvalidDataException("Invalid preferences.");
+    }
+
+    internal static Profiles Load(string path)
+    {
+        if (!File.Exists(path)) return new();
+        var result = JsonSerializer.Deserialize<Profiles>(File.ReadAllText(path)) ?? throw new InvalidDataException();
+        result.Validate();
+        return result;
+    }
+
+    internal void Save(string path)
+    {
+        Validate();
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string temp = path + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(this, Format));
+        File.Move(temp, path, true);
+    }
+}

@@ -23,7 +23,7 @@
           <StackPanel Orientation="Horizontal" Margin="21,0,0,0">
             <Image Width="25" Source="{StaticResource Logo}"/>
             <TextBlock Margin="10,0,0,0" FontWeight="Bold" FontSize="16">ULTAX <Run Foreground="#BCC2CC" FontWeight="Medium">KVM</Run></TextBlock>
-            <TextBlock Margin="12,1,0,0" FontSize="12" Foreground="{StaticResource Muted}">v0.0.2</TextBlock>
+            <TextBlock Margin="12,1,0,0" FontSize="12" Foreground="{StaticResource Muted}">v0.0.3</TextBlock>
           </StackPanel>
         </DockPanel>
       </Border>
@@ -52,6 +52,12 @@
                   <TextBlock Margin="13,0,0,0">Подключение</TextBlock>
                 </StackPanel>
               </Button>
+              <Button x:Name="ProfilesNav" Style="{StaticResource Navigation}" Click="ProfilesClick" AutomationProperties.Name="Профили">
+                <StackPanel Orientation="Horizontal">
+                  <Path Style="{StaticResource Icon}" Data="M1,3 H19 V15 H1 Z M7,18 H13 M10,15 V18 M6,9 H14 M10,5 V13"/>
+                  <TextBlock Margin="13,0,0,0">Профили</TextBlock>
+                </StackPanel>
+              </Button>
               <Button x:Name="EdgesNav" Style="{StaticResource Navigation}" Click="EdgesClick" AutomationProperties.Name="Экраны">
                 <StackPanel Orientation="Horizontal">
                   <Path Style="{StaticResource Icon}" Data="M1,3 H14 V7 M7,13 H1 V3 M5,13 V16 M2,16 H7 M10,9 H19 V16 H10 Z M14.5,16 V18 M12,18 H17"/>
@@ -62,6 +68,12 @@
                 <StackPanel Orientation="Horizontal">
                   <Path Style="{StaticResource Icon}" Data="M1,6 H4 M9,6 H19 M1,14 H11 M16,14 H19 M4,6 A2.5,2.5 0 1 0 9,6 A2.5,2.5 0 1 0 4,6 M11,14 A2.5,2.5 0 1 0 16,14 A2.5,2.5 0 1 0 11,14"/>
                   <TextBlock Margin="13,0,0,0">Управление</TextBlock>
+                </StackPanel>
+              </Button>
+              <Button x:Name="ClipboardNav" Style="{StaticResource Navigation}" Click="ClipboardClick" AutomationProperties.Name="Буфер обмена">
+                <StackPanel Orientation="Horizontal">
+                  <Path Style="{StaticResource Icon}" Data="M6,4 H3 V18 H17 V4 H14 M7,2 H13 V6 H7 Z M7,10 H13 M7,14 H11"/>
+                  <TextBlock Margin="13,0,0,0">Буфер обмена</TextBlock>
                 </StackPanel>
               </Button>
             </StackPanel>
@@ -125,8 +137,8 @@
                   </DockPanel>
                   <DockPanel Grid.Row="2">
                     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
-                      <Border Style="{StaticResource Key}"><TextBlock>Ctrl</TextBlock></Border>
-                      <Border Style="{StaticResource Key}"><TextBlock>Alt</TextBlock></Border>
+                      <Border Style="{StaticResource Key}"><TextBlock x:Name="FirstMod">Ctrl</TextBlock></Border>
+                      <Border Style="{StaticResource Key}"><TextBlock x:Name="SecondMod">Alt</TextBlock></Border>
                       <Border Style="{StaticResource Key}"><TextBlock x:Name="ShortcutText">F8</TextBlock></Border>
                     </StackPanel>
                     <TextBlock x:Name="ShortcutAction" Foreground="#C2C9D3">Переключить ПК</TextBlock>
@@ -171,6 +183,7 @@
             <Path Stroke="#A7AFBB" StrokeThickness="1.4" VerticalAlignment="Center" Data="M0,5 H12 V13 H0 Z M2.5,5 V3.5 A3.5,3.5 0 0 1 9.5,3.5 V5" Margin="0,0,7,0"/>
             <TextBlock x:Name="SecureText" FontSize="12" Foreground="{StaticResource Muted}">Нет соединения</TextBlock>
           </StackPanel>
+          <Button x:Name="ShareBadge" DockPanel.Dock="Right" Click="ClipboardClick" Style="{StaticResource Quiet}" Foreground="{StaticResource Good}" FontSize="12" Margin="8,3,12,3" Padding="8,2" Visibility="Collapsed"/>
           <TextBlock FontSize="12" x:Name="Footer" Foreground="#BEC7D3" AutomationProperties.LiveSetting="Polite"/>
         </DockPanel>
       </Border>

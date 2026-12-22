@@ -6,11 +6,13 @@ namespace Ultax;
 internal enum Edge { Off, Left, Right, Top, Bottom }
 
 // Side is the edge on computer A. Offset runs from top to bottom or left to right.
-internal readonly record struct Crossing(Edge Side, int Delay, int Offset)
+internal readonly record struct Crossing(Edge Side, int Delay, int Offset, int Guard = 32, int From = 0, int To = 100)
 {
-    internal static bool ValidDelay(int delay) => delay is 100 or 200 or 350 or 500;
+    internal static bool ValidDelay(int delay) => delay is 50 or 100 or 200 or 350 or 500 or 750;
+    internal static bool ValidZone(int guard, int from, int to) =>
+        guard is >= 0 and <= 128 && from >= 0 && to <= 100 && from <= to - 5 && to >= 5;
     internal bool Valid => Side is >= Edge.Left and <= Edge.Bottom && ValidDelay(Delay) &&
-                           Offset is >= 0 and <= 65535;
+                           Offset is >= 0 and <= 65535 && ValidZone(Guard, From, To);
     internal Edge Reverse => Side switch
     {
         Edge.Left => Edge.Right, Edge.Right => Edge.Left, Edge.Top => Edge.Bottom,
@@ -20,13 +22,15 @@ internal readonly record struct Crossing(Edge Side, int Delay, int Offset)
     internal Frame Request(int id)
     {
         if (!Valid) throw new ArgumentOutOfRangeException(nameof(Side));
-        return new Frame(Op.Request, id, (Delay << 8) | (int)Side, Offset);
+        return new Frame(Op.Request, id, (Guard << 20) | (Delay << 8) | (int)Side,
+            (To << 24) | (From << 16) | Offset);
     }
 
     internal static Crossing? Read(Frame packet)
     {
         if (packet.X == 0 && packet.Y == 0) return null;
-        var crossing = new Crossing((Edge)(packet.X & 255), packet.X >> 8, packet.Y);
+        var crossing = new Crossing((Edge)(packet.X & 255), (packet.X >> 8) & 4095, packet.Y & 65535,
+            packet.X >> 20, (packet.Y >> 16) & 255, packet.Y >> 24);
         return crossing.Valid ? crossing : throw new InvalidDataException("Invalid edge request.");
     }
 }
@@ -63,19 +67,21 @@ internal sealed class EdgeGate
 {
     private bool armed;
     private long? since;
-    private (Edge, int, int, int) layout;
+    private (Edge, int, int, int, int, int, int) layout;
 
     internal void Reset() { since = null; armed = false; }
 
-    internal int? Sample(ScreenPoint point, Edge edge, int delay, long now)
+    internal int? Sample(ScreenPoint point, Edge edge, int delay, long now, int guard = 32, int from = 0, int to = 100)
     {
-        var next = (edge, delay, point.Width, point.Height);
+        var next = (edge, delay, point.Width, point.Height, guard, from, to);
         if (layout != next) { Reset(); layout = next; }
         if (!point.Valid || edge == Edge.Off) { Reset(); return null; }
         int distance = point.Distance(edge);
         int along = point.Along(edge);
         if (distance >= 12) armed = true;
-        if (!armed || distance != 0 || along < 32 || point.Span(edge) - along < 32)
+        int span = point.Span(edge);
+        if (!armed || distance != 0 || along < guard || span - along < guard ||
+            along * 100 < span * from || along * 100 > span * to)
         {
             since = null;
             return null;

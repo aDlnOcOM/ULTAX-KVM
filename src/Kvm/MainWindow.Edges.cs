@@ -36,7 +36,7 @@ public partial class MainWindow
         gate.Reset();
         ClosePrompt();
         watchEdge.IsEnabled = link != null && (controller
-            ? control == null && edge != Edge.Off
+            ? control == null && edge != Edge.Off && !paused
             : link.Current.Route != null);
     }
 
@@ -53,13 +53,17 @@ public partial class MainWindow
         var (id, route) = session.Current;
         if (controller && id == 0)
         {
-            var position = gate.Sample(DesktopEdge.Read(), edge, edgeDelay, now);
+            var position = gate.Sample(DesktopEdge.Read(), edge, edgeDelay, now, guardSize, zoneFrom, zoneTo);
             if (position is int offset && DesktopEdge.Free)
-                _ = StartControl(new Crossing(edge, edgeDelay, offset));
+            {
+                if (BlockedByApp()) Footer.Text = "Переход отключён для активной программы.";
+                else _ = StartControl(new Crossing(edge, edgeDelay, offset, guardSize, zoneFrom, zoneTo));
+            }
         }
         else if (!controller && route is Crossing entry)
         {
-            var position = gate.Sample(DesktopEdge.Read(), entry.Reverse, entry.Delay, now);
+            var position = gate.Sample(DesktopEdge.Read(), entry.Reverse, entry.Delay, now,
+                entry.Guard, entry.From, entry.To);
             if (position is int offset && DesktopEdge.Free) session.OfferReturn(id, offset);
         }
     }
@@ -134,7 +138,8 @@ public partial class MainWindow
         Grid.SetColumn(OtherMonitor, vertical || swap ? 0 : 2);
         Grid.SetColumn(PeerCaption, swap ? 0 : 2);
         EdgeLink.Visibility = receiving ? Visibility.Collapsed : Visibility.Visible;
-        EdgeLink.Content = side == Edge.Off ? "Настроить переход" : $"{SideLabel(side)}  ·  {edgeDelay} мс";
+        EdgeLink.Content = paused ? "Переход на паузе" :
+            side == Edge.Off ? "Настроить переход" : $"{SideLabel(side)}  ·  {edgeDelay} мс";
         EdgeLink.Foreground = Paint.B("#F2C681");
         AutomationProperties.SetName(EdgeLink, "Переход через край. " + EdgeLink.Content);
     }
@@ -163,6 +168,13 @@ public partial class MainWindow
             "Золотой экран — этот ПК. Зелёный — второй ПК. Выберите его положение на управляющем компьютере.");
         var choices = new System.Windows.Controls.Primitives.UniformGrid { Columns = 5, Margin = new(-4,15,-4,0) };
         setup.Children.Add(choices);
+        if (link is { Controller: true } && edge != Edge.Off)
+            AddButton(Row(setup), paused ? "Возобновить переходы" : "Приостановить переходы", () =>
+            {
+                paused = !paused;
+                RefreshEdgeTimer();
+                Switch(View.Edges);
+            });
         foreach (var side in Enum.GetValues<Edge>())
         {
             var stack = new StackPanel();
@@ -180,6 +192,7 @@ public partial class MainWindow
             choice.Click += (_,_) =>
             {
                 edge = side;
+                paused = false;
                 RefreshEdgeTimer();
                 Switch(View.Edges);
                 SaveOptions();
@@ -190,7 +203,7 @@ public partial class MainWindow
         }
         var timing = Section("Задержка у края", "Курсор должен оставаться у края указанное время. Задержка действует в обе стороны.");
         var row = Row(timing);
-        foreach (int delay in new[] { 100, 200, 350, 500 })
+        foreach (int delay in new[] { 50, 100, 200, 350, 500, 750 })
         {
             var b = AddButton(row, delay + " мс", () =>
             {
@@ -203,11 +216,12 @@ public partial class MainWindow
             AutomationProperties.SetName(b, delay + " мс" + (delay == edgeDelay ? ", выбрано" : ""));
             if (delay == edgeDelay) selectedDelay = b;
         }
+        RenderEdgeRules();
         Section("Возврат на этот ПК", link is { Controller: false }
             ? "Этот ПК принимает ввод. Расположение экранов и задержку задаёт управляющий ПК."
             : !DesktopEdge.Single && hwnd != 0
             ? "Подключено несколько экранов. Для переключения используйте горячую клавишу."
-            : "Задержите курсор у встречного края второго экрана или нажмите Esc. Углы защищены. При удержании клавиш или кнопок мыши переход заблокирован.");
+            : "Задержите курсор у встречного края второго экрана или нажмите Esc. При удержании клавиш или кнопок мыши переход заблокирован.");
     }
 
     private Button? selectedSide, selectedDelay;

@@ -53,7 +53,7 @@ internal sealed class PairingRejected : Exception;
 
 internal static class Pairing
 {
-    private static readonly SslApplicationProtocol Protocol = new("ultax-kvm/2");
+    private static readonly SslApplicationProtocol Protocol = new("ultax-kvm/3");
     private const SslProtocols Allowed = SslProtocols.Tls12 | SslProtocols.Tls13;
     private static readonly UTF8Encoding HostEncoding = new(false, true);
 
@@ -89,8 +89,8 @@ internal static class Pairing
         if (reply[0] != 1) throw new PairingRejected();
     }
 
-    internal static async Task<(SslStream Stream, string Name)> Authenticate(TcpClient socket, bool controller,
-        Func<string, Task<bool>> confirm, CancellationToken ct)
+    internal static async Task<(SslStream Stream, string Name, Guid Device)> Authenticate(TcpClient socket, bool controller,
+        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct)
     {
         socket.NoDelay = true;
         using var cert = Identity();
@@ -126,23 +126,30 @@ internal static class Pairing
             await stream.WriteAsync(new byte[] { accepted ? (byte)1 : (byte)0 }, ct);
             if (!accepted) throw new PairingRejected();
             await other;
-            byte[] name = new byte[64];
+            byte[] name = new byte[80];
+            device.TryWriteBytes(name.AsSpan(64));
             HostEncoding.GetEncoder().Convert(Environment.MachineName.AsSpan(), name.AsSpan(0, 63),
                 true, out _, out _, out _);
             await stream.WriteAsync(name, ct);
             await stream.ReadExactlyAsync(name, ct);
-            string host = HostEncoding.GetString(name).TrimEnd('\0');
+            var peerId = new Guid(name.AsSpan(64));
+            if (peerId == Guid.Empty || peerId == device) throw new InvalidDataException();
+            string host = HostEncoding.GetString(name, 0, 64).TrimEnd('\0');
             if (host.Length is < 1 or > 63 || host.Any(c => char.IsControl(c) ||
                 char.GetUnicodeCategory(c) is System.Globalization.UnicodeCategory.Format
                 or System.Globalization.UnicodeCategory.LineSeparator
                 or System.Globalization.UnicodeCategory.ParagraphSeparator)) throw new InvalidDataException();
-            return (stream, host);
+            return (stream, host, peerId);
         }
         catch { stream.Dispose(); throw; }
     }
 }
 
-internal enum Op { Ping = 1, Pong, Request, Grant, Release, ReturnEdge, Decline, Move = 10, Button, Wheel, Key }
+internal enum Op
+{
+    Ping = 1, Pong, Request, Grant, Release, ReturnEdge, Decline, Move = 10, Button, Wheel, Key,
+    ClipMode = 20, ClipOffer, ClipPull, ClipData, ClipAck, ClipAbort
+}
 
 internal readonly record struct Frame(Op Kind, int Id, int X = 0, int Y = 0)
 {
@@ -169,7 +176,7 @@ internal interface IInput
 
 // TCP provides ordering within this authenticated connection. Each takeover
 // uses a fresh grant id. A delayed grant can never reactivate local capture.
-internal sealed class Link(bool controller, IInput input) : IDisposable
+internal sealed partial class Link(bool controller, IInput input, Func<uint>? revision = null) : IDisposable
 {
     private readonly Channel<Frame> output = Channel.CreateBounded<Frame>(new BoundedChannelOptions(512)
         { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
@@ -235,7 +242,7 @@ internal sealed class Link(bool controller, IInput input) : IDisposable
         }
     }
 
-    internal void Receive(Frame packet)
+    internal void Receive(Frame packet, byte[]? block = null)
     {
         lock (gate)
         {
@@ -243,6 +250,9 @@ internal sealed class Link(bool controller, IInput input) : IDisposable
             if (packet.Id <= 0) throw new InvalidDataException();
             switch (packet.Kind)
             {
+                case >= Op.ClipMode and <= Op.ClipAbort:
+                    ReceiveClip(packet, block);
+                    break;
                 case Op.Ping:
                     Queue(new(Op.Pong, packet.Id));
                     break;
@@ -305,22 +315,40 @@ internal sealed class Link(bool controller, IInput input) : IDisposable
         while (true)
         {
             await stream.ReadExactlyAsync(buffer, stop.Token);
-            Receive(Frame.Read(buffer));
+            var packet = Frame.Read(buffer);
+            byte[]? data = null;
+            if (packet.Kind == Op.ClipData)
+            {
+                if (packet.X is < 1 or > ClipBlock) throw new InvalidDataException("Invalid clipboard frame.");
+                data = new byte[packet.X];
+                await stream.ReadExactlyAsync(data, stop.Token);
+            }
+            Receive(packet, data);
         }
     }
 
     private async Task WriteLoop(Stream stream)
     {
-        byte[] buffer = new byte[Frame.Length * 32];
+        const int batch = Frame.Length * 32;
+        byte[] buffer = new byte[batch + ClipBlock];
         while (await output.Reader.WaitToReadAsync(stop.Token))
         {
             int n = 0;
-            while (n < buffer.Length && output.Reader.TryRead(out var packet))
+            while (n < batch && output.Reader.TryRead(out var packet))
             {
+                if (packet.Kind == Op.ClipData)
+                {
+                    n += WriteClip(packet, buffer.AsSpan(n));
+                    break;
+                }
                 packet.Write(buffer.AsSpan(n));
                 n += Frame.Length;
             }
-            await stream.WriteAsync(buffer.AsMemory(0, n), stop.Token);
+            if (n != 0)
+            {
+                await stream.WriteAsync(buffer.AsMemory(0, n), stop.Token);
+                Array.Clear(buffer, 0, n);
+            }
         }
     }
 
@@ -332,6 +360,7 @@ internal sealed class Link(bool controller, IInput input) : IDisposable
             lock (gate)
             {
                 var now = Environment.TickCount64;
+                ExpireClip(now);
                 if (now - responseAt >= 1500 || pending != 0 && now - askedAt >= 1500)
                     throw new TimeoutException();
                 if (ping == pong) Queue(new(Op.Ping, ++ping));
@@ -360,6 +389,7 @@ internal sealed class Link(bool controller, IInput input) : IDisposable
         {
             if (closed) return;
             closed = true;
+            ResetClip();
             active = pending = 0;
             route = null;
             if (!controller) input.Release();
