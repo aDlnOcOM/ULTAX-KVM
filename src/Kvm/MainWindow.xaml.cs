@@ -19,7 +19,7 @@ public partial class MainWindow : Window
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
 
-    private enum View { Home, Connection, Options, Help, Edges, Profiles, Clipboard }
+    private enum View { Home, Connection, Options, Help, Edges, Profiles, Clipboard, Sound }
     private View current;
     private IPAddress[] addresses;
     private int selectedIp;
@@ -52,10 +52,11 @@ public partial class MainWindow : Window
         EdgesNav.TabIndex = 3;
         OptionsNav.TabIndex = 4;
         ClipboardNav.TabIndex = 5;
-        HelpNav.TabIndex = 6;
-        Action.TabIndex = 7;
-        EdgeLink.TabIndex = 8;
-        OtherMonitor.TabIndex = 9;
+        AudioNav.TabIndex = 6;
+        HelpNav.TabIndex = 7;
+        Action.TabIndex = 8;
+        EdgeLink.TabIndex = 9;
+        OtherMonitor.TabIndex = 10;
         addresses = preview ? [IPAddress.Parse("192.168.1.24")] : Lan.Addresses();
         if (!preview) LoadProfiles();
         LocalName.Text = preview ? "DESKTOP-A" : Environment.MachineName;
@@ -85,6 +86,7 @@ public partial class MainWindow : Window
             if (DesktopInput.NeedsCleanup && DesktopInput.UltaxDesktopReady() != 0) new DesktopInput().Release();
         };
         watchEdge.Tick += WatchEdge;
+        soundTimer.Tick += (_,_) => UpdateSoundMeter();
         check.Start();
         SystemEvents.SessionSwitch += SessionChanged;
         SystemEvents.DisplaySettingsChanged += DisplayChanged;
@@ -166,12 +168,12 @@ public partial class MainWindow : Window
     private void Switch(View next)
     {
         current = next;
-        var pages = new[] {HomeNav, ConnectNav, OptionsNav, HelpNav, EdgesNav, ProfilesNav, ClipboardNav};
+        var pages = new[] {HomeNav, ConnectNav, OptionsNav, HelpNav, EdgesNav, ProfilesNav, ClipboardNav, AudioNav};
         for (int i = 0; i < pages.Length; ++i) pages[i].Tag = (int)next == i ? "Current" : null;
         PageTitle.Text = next switch
         {
             View.Connection => "Подключение", View.Options => "Управление",
-            View.Profiles => "Профили устройств", View.Clipboard => "Буфер обмена",
+            View.Profiles => "Профили устройств", View.Clipboard => "Буфер обмена", View.Sound => "Общий звук",
             View.Help => "Справка", View.Edges => "Расположение экранов", _ => "Рабочее место"
         };
         bool home = next == View.Home;
@@ -209,6 +211,9 @@ public partial class MainWindow : Window
             status.Length > 0 ? status : "Ввод на этом ПК";
         SecureText.Text = connected ? $"Защищено  ·  {protocol}" : "Нет соединения";
         UpdateSharingIndicator();
+        UpdateAudioBadge();
+        soundMeter = null;
+        soundStats = null;
         clipFeedback = null;
         if (next is View.Options or View.Edges) Footer.Text = "Профиль · " + ProfileName;
         selectedOption = null;
@@ -219,6 +224,7 @@ public partial class MainWindow : Window
         if (next == View.Options) RenderOptions();
         if (next == View.Edges) RenderEdges();
         if (next == View.Clipboard) RenderClipboard();
+        if (next == View.Sound) RenderAudio();
         if (next == View.Profiles) RenderProfiles();
         if (next == View.Help) RenderHelp();
     }
@@ -297,6 +303,7 @@ public partial class MainWindow : Window
             var buttons = Row(box);
             if (controller) AddButton(buttons, "Управлять ПК", () => _ = StartControl(), true);
             AddButton(buttons, "Буфер обмена", () => Switch(View.Clipboard));
+            AddButton(buttons, "Звук", () => AudioClick(this, new()));
             AddButton(buttons, "Отключить", () => Cancel("Соединение закрыто."));
             return;
         }
@@ -386,7 +393,7 @@ public partial class MainWindow : Window
             attempt.CancelAfter(TimeSpan.FromSeconds(initiating ? 12 : 120));
             using var socket = await Lan.Open(ip, initiating, ct);
             attempt.CancelAfter(TimeSpan.FromSeconds(70));
-            var pair = await Task.Run(() => Pairing.Authenticate(socket, initiating, book.LocalId, async fingerprint =>
+            using var pair = await Task.Run(() => Pairing.Authenticate(socket, initiating, book.LocalId, async fingerprint =>
             {
                 var decision = await Dispatcher.InvokeAsync(() =>
                 {
@@ -413,6 +420,8 @@ public partial class MainWindow : Window
             if (!Persist()) status = "Профиль действует только до выхода.";
             using var session = new Link(initiating, new DesktopInput(), NativeClip.GetClipboardSequenceNumber);
             link = session;
+            ConnectSound(session, pair, ((IPEndPoint)socket.Client.LocalEndPoint!).Address,
+                ((IPEndPoint)socket.Client.RemoteEndPoint!).Address);
             ConnectClipboard(session);
             ConnectEdges(session);
             session.Changed += on => Dispatcher.InvokeAsync(() =>
@@ -454,6 +463,7 @@ public partial class MainWindow : Window
         connecting = null;
         var session = link;
         link = null;
+        ClearAudio();
         StopSharing();
         if (session != null) SelectProfile(priorId);
         RefreshEdgeTimer();
@@ -531,7 +541,11 @@ public partial class MainWindow : Window
 
     internal void PreviewPage(int page)
     {
-        if (page == 4)
+        if (page >= 14)
+        {
+            PreviewSound(page);
+        }
+        else if (page == 4)
         {
             code = "50C4  B750  7F86  A532  9A2C";
             approval = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -578,9 +592,10 @@ public partial class MainWindow : Window
     {
         Section("1. Подготовьте второй ПК", "Запустите ULTAX KVM на обоих ПК в одной локальной сети. На втором ПК откройте «Подключение». Выберите «Принимать управление».");
         Section("2. Подключитесь с этого ПК", "Введите IP-адрес второго ПК. Сверьте все пять групп кода на двух экранах. Подтвердите совпадение на обоих ПК.");
-        Section("3. Передайте ввод", $"Нажмите «Управлять ПК» или {Shortcut}. Дождитесь надписи «Управление на…». Нажмите Esc для возврата. Приложение не передаёт изображение и звук.");
+        Section("3. Передайте ввод", $"Нажмите «Управлять ПК» или {Shortcut}. Дождитесь надписи «Управление на…». Нажмите Esc для возврата. Изображение остаётся на каждом ПК.");
         Section("4. Включите переход через край", "На управляющем ПК откройте «Экраны». Выберите сторону второго ПК. Задержите курсор у этого края. Для возврата используйте противоположный край второго экрана или Esc.");
         Section("5. Настройте общий буфер", "На обоих ПК откройте «Буфер обмена». Разрешите отправку на одном ПК и приём на другом. Скопируйте текст и дождитесь подтверждения доставки перед вставкой.");
+        Section("6. Объедините звук", "Откройте «Звук» на обоих ПК. На ПК с наушниками выберите их и нажмите «Слушать второй ПК». На другом ПК выберите выход приложения и нажмите «Передавать звук». Для звука нужен TCP-порт 24831.");
         Section("Если соединения нет", $"Проверьте выбранный адрес и доступность TCP-порта {Lan.Port} в частной сети. Проверьте разрешение приложения в брандмауэре Windows. Для новой попытки запустите приём заново.");
     }
 }

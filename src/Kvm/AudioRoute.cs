@@ -1,0 +1,170 @@
+using System.IO;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+
+namespace Ultax;
+
+internal enum AudioMode { Off, Send, Listen }
+
+internal readonly record struct AudioRoute(AudioMode Local, AudioMode Peer, int LocalId, int PeerId)
+{
+    internal bool Live => (Local, Peer) is (AudioMode.Send, AudioMode.Listen) or (AudioMode.Listen, AudioMode.Send);
+    internal bool Waiting => !Live && Local != AudioMode.Off;
+    internal Frame Hello => new(Op.AudioChoice, LocalId, (int)Local, PeerId);
+    internal bool Matches(Frame f) => Live && f == new Frame(Op.AudioChoice, PeerId, (int)Peer, LocalId);
+}
+
+internal sealed partial class Link
+{
+    private bool soundSupported;
+    private AudioRoute audio;
+    private CancellationTokenSource? soundLease;
+    private long audioRequestedAt;
+    internal event Action? AudioChanged;
+    internal AudioRoute Audio { get { lock (gate) return closed ? default : audio; } }
+
+    internal void EnableAudio(bool supported)
+    {
+        lock (gate) soundSupported = supported;
+    }
+
+    internal CancellationToken AudioToken(AudioRoute expected)
+    {
+        lock (gate)
+            return !closed && audio == expected && soundLease != null ? soundLease.Token : new CancellationToken(true);
+    }
+
+    private void StopAudioLease()
+    {
+        var previous = soundLease;
+        soundLease = null;
+        previous?.Cancel();
+    }
+
+    private void AudioTransition()
+    {
+        StopAudioLease();
+        if (closed) return;
+        if (audio.Live) soundLease = new CancellationTokenSource();
+        AudioChanged?.Invoke();
+    }
+
+    internal bool ChooseAudio(AudioMode mode)
+    {
+        lock (gate)
+        {
+            if (!soundSupported || closed || !Enum.IsDefined(mode) || mode == audio.Local) return false;
+            if (mode != AudioMode.Off && (audio.Live || !controller && active != 0)) return false;
+            bool stopRoute = audio.Live;
+            audio = audio with { Local = mode, LocalId = audio.LocalId + 1,
+                Peer = stopRoute ? AudioMode.Off : audio.Peer };
+            audioRequestedAt = Environment.TickCount64;
+            Queue(new(Op.AudioChoice, audio.LocalId, (int)mode));
+            AudioTransition();
+            return true;
+        }
+    }
+
+    private void ReceiveAudioChoice(Frame command)
+    {
+        if (!soundSupported || command.Id <= audio.PeerId || command.Y != 0 ||
+            command.X is < 0 or > (int)AudioMode.Listen) return;
+        bool live = audio.Live;
+        audio = audio with { Peer = (AudioMode)command.X, PeerId = command.Id };
+        if (live)
+        {
+            // A peer cannot resume a stopped stream with a new offer.
+            audio = audio with { Local = AudioMode.Off, LocalId = audio.LocalId + 1 };
+            Queue(new(Op.AudioChoice, audio.LocalId, 0));
+        }
+        AudioTransition();
+    }
+
+    private void ExpireAudio(long now)
+    {
+        if (audio.Waiting && now - audioRequestedAt >= 90000) ChooseAudio(AudioMode.Off);
+    }
+}
+
+internal static partial class Pairing
+{
+    private static readonly SslApplicationProtocol AudioProtocol = new("ultax-audio/1");
+    internal const int AudioPort = 24831;
+
+    // Audio has its own TCP connection and is pinned to the two identities
+    // that the operators already confirmed on the control connection.
+    internal static async Task<SslStream> OpenAudio(PairedConnection pair, bool controller, AudioRoute route,
+        IPAddress local, IPAddress peer, CancellationToken ct, int port = AudioPort)
+    {
+        if (!pair.SupportsAudio || !route.Live) throw new InvalidOperationException();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(7));
+        var token = deadline.Token;
+        Socket socket;
+        if (!controller)
+        {
+            using var listener = new TcpListener(local, port) { ExclusiveAddressUse = true };
+            listener.Start(1);
+            while (true)
+            {
+                socket = await listener.AcceptSocketAsync(token);
+                if (socket.RemoteEndPoint is IPEndPoint ep && ep.Address.Equals(peer)) break;
+                socket.Dispose();
+            }
+        }
+        else
+        {
+            while (true)
+            {
+                socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                try
+                {
+                    socket.Bind(new IPEndPoint(local, 0));
+                    await socket.ConnectAsync(new IPEndPoint(peer, port), token);
+                    break;
+                }
+                catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionRefused)
+                {
+                    socket.Dispose();
+                    await Task.Delay(120, token);
+                }
+                catch { socket.Dispose(); throw; }
+            }
+        }
+
+        var stream = new SslStream(new NetworkStream(socket, ownsSocket: true), false,
+            (_, cert, _, _) => cert != null && CryptographicOperations.FixedTimeEquals(
+                cert.GetCertHash(HashAlgorithmName.SHA256), pair.PeerPin));
+        try
+        {
+            socket.NoDelay = true;
+            socket.SendBufferSize = socket.ReceiveBufferSize = 16384;
+            if (controller)
+                await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = "ULTAXKVM", ClientCertificates = new() { pair.Certificate },
+                    EnabledSslProtocols = Allowed, ApplicationProtocols = [AudioProtocol],
+                    AllowRenegotiation = false, AllowTlsResume = false
+                }, token);
+            else
+                await stream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = pair.Certificate, ClientCertificateRequired = true,
+                    EnabledSslProtocols = Allowed, ApplicationProtocols = [AudioProtocol],
+                    AllowRenegotiation = false, AllowTlsResume = false
+                }, token);
+            if (!stream.IsMutuallyAuthenticated || stream.NegotiatedApplicationProtocol != AudioProtocol)
+                throw new AuthenticationException();
+            var hello = new byte[Frame.Length];
+            route.Hello.Write(hello);
+            await stream.WriteAsync(hello, token);
+            await stream.ReadExactlyAsync(hello, token);
+            if (!route.Matches(Frame.Read(hello))) throw new InvalidDataException("Audio route changed.");
+            return stream;
+        }
+        catch { stream.Dispose(); throw; }
+    }
+}

@@ -1,0 +1,354 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace Ultax;
+
+internal sealed class LevelMeter : FrameworkElement
+{
+    internal int Level { get; set; }
+    protected override void OnRender(DrawingContext dc)
+    {
+        const int bars = 44;
+        double step = ActualWidth / bars;
+        if (step < 3) return;
+        var dim = Paint.B("#3D4651");
+        var normal = Paint.B("#72DCB6");
+        var high = Paint.B("#F2C681");
+        for (int i = 0; i < bars; i++)
+        {
+            var brush = i * 100 >= Level * bars ? dim : i < 35 ? normal : high;
+            dc.DrawRoundedRectangle(brush, null, new(i * step, 0, step - 2, ActualHeight), 1, 1);
+        }
+    }
+}
+
+public partial class MainWindow
+{
+    private int volume = 70;
+    private bool soundCapable, muted, loadingDevices, pickingDevice, demoSound;
+    private SoundDevice[] devices = [];
+    private SoundDevice? device;
+    private string audioNotice = "", deviceNotice = "";
+    private Window? transmitting;
+    private AudioStream? sound;
+    private AudioRoute currentRoute;
+    private LevelMeter? soundMeter;
+    private TextBlock? soundStats;
+    private readonly DispatcherTimer soundTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+
+    private void ConnectSound(Link session, PairedConnection pair, IPAddress local, IPAddress peer)
+    {
+        soundCapable = pair.SupportsAudio;
+        session.EnableAudio(soundCapable);
+        session.AudioChanged += () => Dispatcher.InvokeAsync(() =>
+        {
+            if (session != link) return;
+            var next = session.Audio;
+            if (next == currentRoute) return;
+            if (currentRoute.Live && audioNotice.Length == 0) audioNotice = "Передача остановлена.";
+            if (currentRoute.Waiting && next.Local == AudioMode.Off && audioNotice.Length == 0)
+                audioNotice = "Время ожидания истекло. Включите звук ещё раз.";
+            currentRoute = next;
+            sound = null;
+            ShowTransmitting(false);
+            soundTimer.Stop();
+            if (next.Live && device != null)
+            {
+                audioNotice = "";
+                var audio = new AudioStream { Volume = volume, Muted = muted };
+                sound = audio;
+                if (next.Local == AudioMode.Send) ShowTransmitting(true);
+                soundTimer.Start();
+                _ = StartAudio(session, pair, local, peer, next, device.Id, audio);
+            }
+            UpdateAudioBadge();
+            if (current == View.Sound) Switch(View.Sound);
+        });
+    }
+
+    private async Task StartAudio(Link session, PairedConnection pair, IPAddress local, IPAddress peer,
+        AudioRoute route, string endpoint, AudioStream audio)
+    {
+        var ct = session.AudioToken(route);
+        try
+        {
+            await Task.Run(async () =>
+            {
+                using var stream = await Pairing.OpenAudio(pair, session.Controller, route, local, peer, ct);
+                await audio.Run(stream, endpoint, route.Local == AudioMode.Send, ct);
+            }, ct);
+        }
+        catch (Exception error)
+        {
+            if (ct.IsCancellationRequested || link != session || sound != audio) return;
+            audioNotice = error switch
+            {
+                AudioFailure e => e.Message,
+                AuthenticationException => "Не удалось проверить звуковое соединение.",
+                SocketException => "Не удалось подключить звук. Проверьте TCP-порт 24831 на принимающем управление ПК.",
+                TimeoutException or OperationCanceledException => "Звуковой канал не отвечает. Проверьте TCP-порт 24831.",
+                DllNotFoundException or EntryPointNotFoundException => "Проверьте файл UltaxAudio.dll в папке приложения.",
+                _ => "Звуковое соединение прервано. Включите его повторно."
+            };
+            Footer.Text = audioNotice;
+            session.ChooseAudio(AudioMode.Off);
+        }
+    }
+
+    private void ShowTransmitting(bool show)
+    {
+        var previous = transmitting;
+        transmitting = null;
+        previous?.Close();
+        if (!show) return;
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new(14,6,0,6) };
+        row.Children.Add(new TextBlock { Text = "Звук → " + peerName, MaxWidth = 260, FontSize = 14,
+            Margin = new(0,0,12,0), Foreground = Paint.B("#F2C681") });
+        AddButton(row, "Остановить", StopAudio);
+        var panel = new Window { Title = "ULTAX KVM · Звук", Content = row, ShowInTaskbar = false,
+            WindowStyle = WindowStyle.None, Background = Paint.B("#191C21"), FontFamily = FontFamily,
+            ResizeMode = ResizeMode.NoResize, Topmost = true, ShowActivated = false,
+            SizeToContent = SizeToContent.WidthAndHeight, Top = SystemParameters.WorkArea.Top + 8 };
+        panel.Loaded += (_,_) => panel.Left = SystemParameters.WorkArea.Right - panel.ActualWidth - 8;
+        panel.Closed += (_,_) =>
+        {
+            if (transmitting != panel) return;
+            transmitting = null;
+            StopAudio();
+        };
+        transmitting = panel;
+        panel.Show();
+    }
+
+    private void ClearAudio()
+    {
+        soundTimer.Stop();
+        ShowTransmitting(false);
+        soundCapable = false;
+        currentRoute = default;
+        audioNotice = "";
+        muted = false;
+        sound = null;
+    }
+
+    private void StopAudio()
+    {
+        audioNotice = "Обмен звуком остановлен на этом ПК.";
+        link?.ChooseAudio(AudioMode.Off);
+    }
+
+    private void BeginSound(AudioMode mode)
+    {
+        if (link == null || device == null) return;
+        pickingDevice = false;
+        audioNotice = "";
+        if (!link.ChooseAudio(mode))
+            Footer.Text = "Сначала завершите удалённое управление. Разрешите звук на этом ПК.";
+    }
+
+    private void UpdateAudioBadge()
+    {
+        var state = link?.Audio ?? default;
+        AudioBadge.Visibility = state.Local == AudioMode.Off ? Visibility.Collapsed : Visibility.Visible;
+        AudioBadge.Content = state.Waiting ? "Звук · ожидание" :
+            state.Local == AudioMode.Send ? "Звук →" : muted ? "Без звука" : "Звук ←";
+        AutomationProperties.SetName(AudioBadge, state.Local == AudioMode.Send ? "Передача звука" : "Приём звука");
+    }
+
+    private void UpdateSoundMeter()
+    {
+        if (soundMeter == null || soundStats == null) return;
+        var value = demoSound ? 61 : sound?.Peak ?? 0;
+        soundMeter.Level = value;
+        soundMeter.InvalidateVisual();
+        string status = sound is { Started: true } || demoSound
+            ? currentRoute.Local == AudioMode.Send ? "Передача" : "Приём"
+            : "Подключение…";
+        string buffer = currentRoute.Local == AudioMode.Listen ? $"   ·   Буфер {sound?.BufferMs ?? 20} мс" : "";
+        soundStats.Text = $"{status}   ·   Пик {value} %{buffer}   ·   Пропуски {sound?.Drops ?? 0}";
+    }
+
+    private void AudioClick(object sender, RoutedEventArgs args)
+    {
+        Switch(View.Sound);
+        if (currentRoute.Local == AudioMode.Off && !loadingDevices) _ = LoadDevices();
+    }
+
+    private async Task LoadDevices()
+    {
+        if (loadingDevices || currentRoute.Local != AudioMode.Off) return;
+        loadingDevices = true;
+        pickingDevice = false;
+        if (current == View.Sound) Switch(View.Sound);
+        try
+        {
+            var result = await Task.Run(Wasapi.List);
+            if (exiting) return;
+            devices = result;
+            device = devices.FirstOrDefault(d => device?.Id == d.Id) ?? devices.FirstOrDefault();
+            deviceNotice = devices.Length == 0 ? "Нет активных выходов Windows. Подключите наушники или колонки." : "";
+        }
+        catch (Exception e) when (e is AudioFailure or DllNotFoundException or EntryPointNotFoundException)
+        {
+            devices = [];
+            device = null;
+            deviceNotice = "Список выходов недоступен. Проверьте службу звука Windows и файл UltaxAudio.dll.";
+        }
+        finally
+        {
+            loadingDevices = false;
+            if (!exiting && current == View.Sound) Switch(View.Sound);
+        }
+    }
+
+    private string AudioDescription(AudioRoute route)
+    {
+        if (audioNotice.Length != 0) return audioNotice;
+        if (link == null) return "Подключите второй ПК. Звук можно слушать на любом из двух компьютеров.";
+        if (!soundCapable) return "Второй ПК использует старый протокол. Для звука обновите оба ПК до версии 0.0.4.";
+        if (route.Live) return route.Local == AudioMode.Send
+            ? "Передаётся весь звук выбранного выхода. Он также остаётся слышен на этом ПК."
+            : "Windows смешивает звук второго ПК с местным звуком на выбранном выходе.";
+        if (route.Waiting)
+        {
+            if (route.Local == route.Peer) return "Оба ПК выбрали одну роль. Отмените ожидание на одном ПК и выберите другую роль.";
+            return route.Local == AudioMode.Send ? "На втором ПК нажмите «Слушать второй ПК». Ожидание до 90 секунд."
+                : "На втором ПК нажмите «Передавать звук». Ожидание до 90 секунд.";
+        }
+        if (route.Peer == AudioMode.Send) return "Второй ПК предлагает передать звук. Выберите выход и нажмите «Слушать второй ПК».";
+        if (route.Peer == AudioMode.Listen) return "Второй ПК ожидает разрешения. Передача включает все звуки выбранного выхода.";
+        return "При передаче второй ПК слышит все звуки выбранного выхода, включая звонки и уведомления. Микрофон не используется.";
+    }
+
+    private void RenderAudio()
+    {
+        var state = link?.Audio ?? default;
+        bool busy = state.Local != AudioMode.Off;
+        bool canStart = soundCapable && device != null && !loadingDevices;
+        var title = state.Live ? (state.Local == AudioMode.Send ? "Этот ПК   →   " + peerName : peerName + "   →   Этот ПК")
+            : state.Waiting ? "Ожидание второго ПК" : "Направление звука";
+        var route = Section(title, AudioDescription(state));
+        if (state.Live)
+        {
+            soundMeter = new LevelMeter { Height = 13, Margin = new(0,16,0,0) };
+            route.Children.Add(soundMeter);
+            soundStats = Text("");
+            soundStats.Margin = new(0,7,0,0);
+            route.Children.Add(soundStats);
+            UpdateSoundMeter();
+        }
+        var choices = Row(route);
+        if (busy) AddButton(choices, state.Live ? "Остановить звук" : "Отменить ожидание", StopAudio, true);
+        else if (link == null) AddButton(choices, "Подключить ПК", () => Switch(View.Connection), true);
+        else
+        {
+            AddButton(choices, "Слушать второй ПК", () => BeginSound(AudioMode.Listen), true).IsEnabled = canStart;
+            AddButton(choices, "Передавать звук", () => BeginSound(AudioMode.Send)).IsEnabled = canStart;
+        }
+
+        if (busy)
+        {
+            var activeOutput = Section("Выход на этом ПК  ·  " + device?.Name,
+                "Для смены устройства остановите обмен звуком. Автоматическое переключение отключено.");
+            var format = Text("PCM    ·    48 кГц    ·    16 бит    ·    Стерео");
+            format.Foreground = Paint.B("#F2C681");
+            format.Margin = new(0,8,0,0);
+            activeOutput.Children.Add(format);
+        }
+        else RenderDevicePicker();
+        if (state.Local == AudioMode.Send)
+        {
+            Section("Управление громкостью", "Уровень входящего звука регулируется на втором ПК. Микрофон не передаётся.");
+            return;
+        }
+        RenderMixer();
+    }
+
+    private void RenderDevicePicker()
+    {
+        var output = Section("Выход на этом ПК", deviceNotice.Length > 0 ? deviceNotice :
+            "Выберите выход с местным звуком или наушники для прослушивания двух ПК.");
+        var row = Row(output);
+        string name = loadingDevices ? "Поиск устройств…" : device?.Name ?? "Нет устройств";
+        var select = AddButton(row, name, () => { pickingDevice = !pickingDevice; Switch(View.Sound); });
+        select.Width = 410;
+        select.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        var dock = new DockPanel();
+        var arrow = new TextBlock { Text = pickingDevice ? "⌃" : "⌄", Margin = new(12,0,0,0) };
+        DockPanel.SetDock(arrow, Dock.Right);
+        dock.Children.Add(arrow);
+        dock.Children.Add(new TextBlock { Text = name });
+        select.Content = dock;
+        select.ToolTip = name;
+        AutomationProperties.SetName(select, "Выход. " + name);
+        select.IsEnabled = !loadingDevices && devices.Length > 0;
+        AddButton(row, "Обновить", () => _ = LoadDevices()).IsEnabled = !loadingDevices;
+        if (pickingDevice)
+        {
+            foreach (var candidate in devices)
+            {
+                var item = AddButton(output, candidate.Name + (candidate.Default ? "   ·   По умолчанию" : ""),
+                    () => { device = candidate; pickingDevice = false; Switch(View.Sound); }, candidate.Id == device?.Id);
+                item.Margin = new(0,6,0,0);
+                item.HorizontalContentAlignment = HorizontalAlignment.Left;
+                item.ToolTip = candidate.Name;
+            }
+        }
+
+    }
+
+    private void RenderMixer()
+    {
+        var mix = Section("Громкость второго ПК", "Меняется только входящий поток. Громкость Windows и местных программ сохраняется.");
+        var controls = Row(mix);
+        var percent = Text(volume + " %", "Title");
+        percent.Width = 70;
+        controls.Children.Add(percent);
+        var slider = new Slider { Minimum = 0, Maximum = 100, Value = volume, Width = 310, SmallChange = 1,
+            LargeChange = 10, TickFrequency = 1, IsSnapToTickEnabled = true, Margin = new(0,0,20,0),
+            VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(slider, "Громкость второго ПК в процентах");
+        slider.ValueChanged += (_,_) =>
+        {
+            volume = (int)slider.Value;
+            percent.Text = volume + " %";
+            if (sound != null) sound.Volume = volume;
+            SaveOptions();
+        };
+        controls.Children.Add(slider);
+        Button? toggle = null;
+        toggle = AddButton(controls, muted ? "Включить звук" : "Без звука", () =>
+        {
+            muted = !muted;
+            if (sound != null) sound.Muted = muted;
+            toggle!.Content = muted ? "Включить звук" : "Без звука";
+            UpdateAudioBadge();
+        });
+    }
+
+    private void PreviewSound(int page)
+    {
+        controller = true;
+        peerName = "LAPTOP-B";
+        protocol = "TLS 1.3";
+        device = new SoundDevice("example", "Наушники (USB Audio)", true);
+        devices = [device, new("second", "Динамики (HD Audio)", false)];
+        link = new Link(true, new DesktopInput());
+        soundCapable = true;
+        link.EnableAudio(true);
+        if (page != 16) link.ChooseAudio(page == 17 ? AudioMode.Send : AudioMode.Listen);
+        if (page is 14 or 17)
+        {
+            link.Receive(new(Op.AudioChoice, 1, page == 14 ? 1 : 2));
+            demoSound = true;
+        }
+        currentRoute = link.Audio;
+        Switch(View.Sound);
+    }
+}

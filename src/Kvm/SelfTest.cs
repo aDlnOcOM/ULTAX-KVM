@@ -129,7 +129,7 @@ internal static partial class SelfTest
         var leftId = Guid.NewGuid();
         var rightId = Guid.NewGuid();
         var left = Pairing.Authenticate(a, true, leftId, code => { first = code; return Task.FromResult(true); }, ct);
-        var right = Pairing.Authenticate(b, false, rightId, code => { second = code; return Task.FromResult(approve); }, ct);
+        var right = Pairing.Authenticate(b, false, rightId, code => { second = code; return Task.FromResult(approve); }, ct, legacyOnly: silent);
         try { await Task.WhenAll(left, right); }
         catch (PairingRejected) when (!approve)
         {
@@ -137,6 +137,10 @@ internal static partial class SelfTest
             return;
         }
         Verify(approve && first != null && first == second, "matching certificate fingerprints");
+        using var leftPair = left.Result;
+        using var rightPair = right.Result;
+        Verify(leftPair.SupportsAudio == !silent && rightPair.SupportsAudio == !silent,
+            silent ? "0.0.3 protocol fallback without audio" : "audio-capable pairing");
         Verify(left.Result.Device == rightId && right.Result.Device == leftId, "paired device IDs");
         using var outgoing = left.Result.Stream;
         using var incoming = right.Result.Stream;
@@ -175,6 +179,7 @@ internal static partial class SelfTest
         await Until(() => !target.Active, ct);
         Verify(!sink.Down, "release on return");
         await CheckRoundTrips(source, target, sink, ct);
+        await CheckAudioNetwork(source, target, leftPair, rightPair, ct);
         source.Request();
         await Until(() => source.Active, ct);
         source.Send(Op.Button, 1, 1);
@@ -190,6 +195,7 @@ internal static partial class SelfTest
     internal static async Task Run()
     {
         CheckProfiles();
+        CheckAudio();
         CheckClipboardConflicts();
         CheckEdges();
         Verify(DesktopInput.UltaxValidate(Op.Key, 30, 1) == 1 &&

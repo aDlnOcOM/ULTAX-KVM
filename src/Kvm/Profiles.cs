@@ -5,11 +5,11 @@ using System.Text.Json;
 namespace Ultax;
 
 internal sealed record Settings(int Key = 8, int Speed = 100, Edge Side = Edge.Off, int Delay = 200,
-    int Guard = 32, int From = 0, int To = 100, int Modifiers = 3, string Exclusions = "")
+    int Guard = 32, int From = 0, int To = 100, int Modifiers = 3, string Exclusions = "", int Volume = 70)
 {
     internal bool Valid => Key is >= 6 and <= 10 && Speed is >= 25 and <= 200 && Enum.IsDefined(Side) &&
         Crossing.ValidDelay(Delay) && Crossing.ValidZone(Guard, From, To) && Modifiers is 3 or 5 or 6 &&
-        ValidExclusions(Exclusions);
+        ValidExclusions(Exclusions) && Volume is >= 0 and <= 100;
 
     internal static bool ValidExclusions(string? list) => list is { Length: <= 512 } &&
         !list.Any(char.IsControl) && list.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)

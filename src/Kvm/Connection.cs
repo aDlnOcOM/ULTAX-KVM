@@ -51,9 +51,16 @@ internal static class Lan
 
 internal sealed class PairingRejected : Exception;
 
-internal static class Pairing
+internal sealed record PairedConnection(SslStream Stream, string Name, Guid Device, X509Certificate2 Certificate,
+    byte[] PeerPin, bool SupportsAudio) : IDisposable
 {
-    private static readonly SslApplicationProtocol Protocol = new("ultax-kvm/3");
+    public void Dispose() { Stream.Dispose(); Certificate.Dispose(); }
+}
+
+internal static partial class Pairing
+{
+    private static readonly SslApplicationProtocol Protocol = new("ultax-kvm/4");
+    private static readonly SslApplicationProtocol Legacy = new("ultax-kvm/3");
     private const SslProtocols Allowed = SslProtocols.Tls12 | SslProtocols.Tls13;
     private static readonly UTF8Encoding HostEncoding = new(false, true);
 
@@ -89,11 +96,12 @@ internal static class Pairing
         if (reply[0] != 1) throw new PairingRejected();
     }
 
-    internal static async Task<(SslStream Stream, string Name, Guid Device)> Authenticate(TcpClient socket, bool controller,
-        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct)
+    internal static async Task<PairedConnection> Authenticate(TcpClient socket, bool controller,
+        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, bool legacyOnly = false)
     {
         socket.NoDelay = true;
-        using var cert = Identity();
+        var cert = Identity();
+        List<SslApplicationProtocol> protocols = legacyOnly ? [Legacy] : [Protocol, Legacy];
         var stream = new SslStream(socket.GetStream(), false, Provisional);
         try
         {
@@ -101,17 +109,18 @@ internal static class Pairing
                 await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
                 {
                     TargetHost = "ULTAXKVM", ClientCertificates = new() {cert},
-                    EnabledSslProtocols = Allowed, ApplicationProtocols = [Protocol],
+                    EnabledSslProtocols = Allowed, ApplicationProtocols = protocols,
                     AllowRenegotiation = false, AllowTlsResume = false
                 }, ct);
             else
                 await stream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                 {
                     ServerCertificate = cert, ClientCertificateRequired = true,
-                    EnabledSslProtocols = Allowed, ApplicationProtocols = [Protocol],
+                    EnabledSslProtocols = Allowed, ApplicationProtocols = protocols,
                     AllowRenegotiation = false, AllowTlsResume = false
                 }, ct);
-            if (!stream.IsMutuallyAuthenticated || stream.NegotiatedApplicationProtocol != Protocol ||
+            bool audio = stream.NegotiatedApplicationProtocol == Protocol;
+            if (!stream.IsMutuallyAuthenticated || (!audio && stream.NegotiatedApplicationProtocol != Legacy) ||
                 stream.RemoteCertificate == null) throw new AuthenticationException();
 
             var peer = stream.RemoteCertificate.GetCertHash(HashAlgorithmName.SHA256);
@@ -139,16 +148,17 @@ internal static class Pairing
                 char.GetUnicodeCategory(c) is System.Globalization.UnicodeCategory.Format
                 or System.Globalization.UnicodeCategory.LineSeparator
                 or System.Globalization.UnicodeCategory.ParagraphSeparator)) throw new InvalidDataException();
-            return (stream, host, peerId);
+            return new(stream, host, peerId, cert, peer, audio);
         }
-        catch { stream.Dispose(); throw; }
+        catch { stream.Dispose(); cert.Dispose(); throw; }
     }
 }
 
 internal enum Op
 {
     Ping = 1, Pong, Request, Grant, Release, ReturnEdge, Decline, Move = 10, Button, Wheel, Key,
-    ClipMode = 20, ClipOffer, ClipPull, ClipData, ClipAck, ClipAbort
+    ClipMode = 20, ClipOffer, ClipPull, ClipData, ClipAck, ClipAbort,
+    AudioChoice = 30
 }
 
 internal readonly record struct Frame(Op Kind, int Id, int X = 0, int Y = 0)
@@ -252,6 +262,9 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
             {
                 case >= Op.ClipMode and <= Op.ClipAbort:
                     ReceiveClip(packet, block);
+                    break;
+                case Op.AudioChoice:
+                    ReceiveAudioChoice(packet);
                     break;
                 case Op.Ping:
                     Queue(new(Op.Pong, packet.Id));
@@ -361,6 +374,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
             {
                 var now = Environment.TickCount64;
                 ExpireClip(now);
+                ExpireAudio(now);
                 if (now - responseAt >= 1500 || pending != 0 && now - askedAt >= 1500)
                     throw new TimeoutException();
                 if (ping == pong) Queue(new(Op.Ping, ++ping));
@@ -389,6 +403,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
         {
             if (closed) return;
             closed = true;
+            StopAudioLease();
             ResetClip();
             active = pending = 0;
             route = null;
