@@ -23,7 +23,7 @@ public partial class MainWindow
     private static string ProfilePath => Path.ChangeExtension(SettingsFile, ".json");
     private string ProfileName => book.Devices.GetValueOrDefault(selectedId)?.Label ?? "По умолчанию";
     private Settings Snapshot() => new(key, (int)Math.Round(speed * 100), edge, edgeDelay,
-        guardSize, zoneFrom, zoneTo, modifiers, exclusions, volume, resolution, videoMbps, modeKey, edgePath);
+        guardSize, zoneFrom, zoneTo, modifiers, exclusions, volume, resolution, videoMbps, modeKey, edgePath, secondPath);
 
     private void LoadProfiles()
     {
@@ -55,6 +55,7 @@ public partial class MainWindow
         speed = opt.Speed / 100.0;
         edge = opt.Side;
         edgePath = opt.EdgeDisplay;
+        secondPath = opt.SecondDisplay;
         ReloadEdgeMap();
         edgeDelay = opt.Delay;
         guardSize = opt.Guard;

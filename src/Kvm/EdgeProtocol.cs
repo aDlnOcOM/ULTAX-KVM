@@ -2,9 +2,10 @@ using System.IO;
 
 namespace Ultax;
 
-internal readonly record struct EdgeState(Crossing? Rule, EdgeTrack? Track, EdgeStatus Local, EdgeStatus Peer)
+internal readonly record struct EdgeState(Crossing? Rule, EdgeRoutes Routes, EdgeStatus Peer, bool Paired)
 {
-    internal bool Ready => Local == EdgeStatus.Ready && Peer == EdgeStatus.Ready;
+    internal EdgeTrack? Track => Routes.First;
+    internal bool Ready => Routes.Status == EdgeStatus.Ready && Peer == EdgeStatus.Ready;
 }
 
 internal sealed partial class Link
@@ -12,19 +13,27 @@ internal sealed partial class Link
     private int edgeRevision;
     private EdgeMap edgeMap = EdgeMap.Empty;
     private Crossing? edgeRule;
-    private EdgeTrack? edgeTrack;
-    private EdgeStatus edgeLocal, edgePeer;
+    private EdgeRoutes edgeRoutes;
+    private EdgeStatus edgePeer;
+    private bool pairedRule;
     internal bool MappedEdges => mappedEdges;
+    internal bool SupportsPairs => mappedEdges && edgePairs;
     internal event Action? EdgeChanged;
     internal EdgeState Edges
     {
-        get { lock (gate) return new(edgeRule, edgeTrack, edgeLocal, edgePeer); }
+        get { lock (gate) return new(edgeRule, edgeRoutes, edgePeer, pairedRule); }
     }
 
-    // Called under gate. A manual grant is independent of monitor selection.
-    private bool AllowsEdge(Crossing crossing) => mappedEdges ? edgeTrack != null &&
-        (crossing with { Offset = 0 }) == edgeRule && (!controller || edgePeer == EdgeStatus.Ready) :
-        edgeMap == EdgeMap.Empty || edgeMap.Screens.Count == 1 && edgeMap.Selected != null;
+    // The peer only chooses the near or far exit. Both desktop paths are local.
+    private bool AllowsEdge(Crossing crossing)
+    {
+        if (!mappedEdges) return edgeMap == EdgeMap.Empty ||
+            (!controller || !edgeMap.HasPair) && edgeMap.Screens.Count == 1 && edgeMap.Selected != null;
+        if (edgeRule is not Crossing rule || edgeRoutes.Status != EdgeStatus.Ready ||
+            edgePeer != EdgeStatus.Ready) return false;
+        var requested = crossing with { Offset = 0 };
+        return requested == rule || pairedRule && requested == (rule with { Side = rule.Reverse });
+    }
 
     internal bool ConfigureEdges(EdgeMap map, Crossing? rule)
     {
@@ -33,16 +42,19 @@ internal sealed partial class Link
             if (closed || route != null || !controller && rule != null ||
                 rule is { } value && (!value.Valid || value.Offset != 0)) return false;
             if (!mappedEdges) { edgeMap = map; return true; }
+            // Never turn an unsupported two-sided plan into a different route.
+            if (controller && map.HasPair && !SupportsPairs) rule = null;
             if (edgeMap == map && (!controller || edgeRule == rule)) return true;
             edgeMap = map;
             if (controller)
             {
                 edgeRule = rule;
-                (edgeLocal, edgeTrack) = map.Resolve(rule, false);
+                pairedRule = rule != null && map.HasPair;
+                edgeRoutes = map.Routes(rule, false, pairedRule);
                 edgePeer = rule == null ? EdgeStatus.Off : EdgeStatus.Waiting;
                 int revision = ++edgeRevision;
                 var frame = rule?.Request(revision) ?? new Frame(Op.EdgePlan, revision);
-                Queue(frame with { Kind = Op.EdgePlan });
+                Queue(frame with { Kind = pairedRule ? Op.EdgePairPlan : Op.EdgePlan });
             }
             else ReplyToPlan();
             return !closed;
@@ -51,20 +63,24 @@ internal sealed partial class Link
 
     private void ReplyToPlan()
     {
-        (edgeLocal, edgeTrack) = edgeMap.Resolve(edgeRule, true);
-        if (edgeRule != null) Queue(new(Op.EdgeReply, edgeRevision, (int)edgeLocal));
+        edgeRoutes = edgeMap.Routes(edgeRule, true, pairedRule);
+        if (edgeRule != null) Queue(new(Op.EdgeReply, edgeRevision, (int)edgeRoutes.Status));
     }
 
     private void ReceiveEdgePlan(Frame packet)
     {
-        if (!mappedEdges) throw new InvalidDataException("Unexpected monitor map");
-        if (!controller && packet.Kind == Op.EdgePlan)
+        if (!mappedEdges || packet.Kind == Op.EdgePairPlan && !SupportsPairs)
+            throw new InvalidDataException("Unexpected monitor map");
+        if (!controller && packet.Kind is Op.EdgePlan or Op.EdgePairPlan)
         {
             if (packet.Id <= edgeRevision) return;
             var rule = Crossing.Read(packet);
-            if (rule is { Offset: not 0 } || route != null) throw new InvalidDataException("Invalid edge plan");
+            bool paired = packet.Kind == Op.EdgePairPlan;
+            if (rule is { Offset: not 0 } || paired && rule == null || route != null)
+                throw new InvalidDataException("Invalid edge plan");
             edgeRevision = packet.Id;
             edgeRule = rule;
+            pairedRule = paired;
             edgePeer = rule == null ? EdgeStatus.Off : EdgeStatus.Ready;
             ReplyToPlan();
         }

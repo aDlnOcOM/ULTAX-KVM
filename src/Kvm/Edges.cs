@@ -87,8 +87,11 @@ internal sealed class EdgeGate
         int span = point.Span(edge);
         int part = track?.Segment(along) ?? 0;
         if (part != segment) { since = null; segment = part; }
-        if (!armed || distance != 0 || part < 0 || along < guard || span - along < guard ||
-            along * 100 < span * from || along * 100 > span * to)
+        // Mapped ranges have already applied the guard and percentages. For a
+        // shared edge the percentages refer to the overlap, not the full panel.
+        bool outside = track == null && (along < guard || span - along < guard ||
+            along * 100 < span * from || along * 100 > span * to);
+        if (!armed || distance >= (track?.Depth ?? 1) || part < 0 || outside)
         {
             since = null;
             return null;
@@ -133,6 +136,13 @@ internal static class DesktopEdge
         if (track != null) return track.Point(c.X, c.Y);
         if (!Single) return default;
         return new(GetSystemMetrics(0), GetSystemMetrics(1), c.X, c.Y);
+    }
+
+    internal static (ScreenPoint First, ScreenPoint Second) ReadPair(EdgeTrack first, EdgeTrack second)
+    {
+        var c = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
+        if (!GetCursorInfo(ref c) || c.Flags != 1) return default;
+        return (first.Point(c.X, c.Y), second.Point(c.X, c.Y));
     }
 
     internal static Display[] Inventory()

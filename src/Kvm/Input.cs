@@ -46,6 +46,7 @@ internal sealed partial class ControlWindow : Window
     internal int RequestId { get; private set; }
     internal bool FocusDenied { get; private set; }
     internal int ReturnOffset { get; private set; }
+    internal Edge ReturnSide { get; private set; }
     internal ControlWindow(Link session, string peer, double factor, Crossing? crossing,
         Display[]? monitors = null, Display? selected = null)
     {
@@ -69,6 +70,7 @@ internal sealed partial class ControlWindow : Window
         if (crossing is Crossing passage)
         {
             ReturnOffset = passage.Offset;
+            ReturnSide = passage.Side;
             // The desktop remains visible. Only this foreground window receives input.
             AllowsTransparency = true;
             WindowState = WindowState.Normal;
@@ -130,8 +132,9 @@ internal sealed partial class ControlWindow : Window
 
     internal void Granted(string peer) => message.Text = "Управление на " + peer;
 
-    internal void ReturnAt(int offset)
+    internal void ReturnAt(int offset, Edge side)
     {
+        ReturnSide = side;
         ReturnOffset = offset;
         Close();
     }

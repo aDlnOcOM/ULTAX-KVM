@@ -120,7 +120,7 @@ internal static partial class SelfTest
         Verify(a.Edges.Track?.Monitor == main && b.Edges.Track?.Monitor == left,
             "local monitor choices and reverse route negotiated on both ends");
         var returns = System.Threading.Channels.Channel.CreateUnbounded<(int, int)>();
-        a.ReturnOffered += (id, pos) => returns.Writer.TryWrite((id, pos));
+        a.ReturnOffered += (id, pos, _) => returns.Writer.TryWrite((id, pos));
         for (int i = 0; i < 100; ++i)
         {
             int offset = (int)Math.Round(i * 65535.0 / 99);

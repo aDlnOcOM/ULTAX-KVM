@@ -13,7 +13,12 @@ internal static partial class SelfTest
         var next = Guid.NewGuid();
         var config = new Profiles { Defaults = old };
         config.Remember(first, "DEVICE", "192.168.0.5");
-        var specific = new Settings(9, 80, Edge.Top, 50, 16, 25, 75, 6, "game.exe, studio.exe", 45, 720, 4, 7, "desktop-port-2");
+        var specific = new Settings(9, 80, Edge.Top, 50, 16, 25, 75, 6, "game.exe, studio.exe", 45, 720, 4, 7,
+            "desktop-port-2", "desktop-port-3");
+        Verify(System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"EdgeDisplay\":\"a\"}") is
+            { Valid: true, SecondDisplay: "" } && !(specific with { SecondDisplay = "DESKTOP-PORT-2" }).Valid &&
+            !(specific with { EdgeDisplay = "" }).Valid && !(specific with { Side = Edge.Off }).Valid,
+            "0.0.8 migration keeps a single route, invalid display pairs refused");
         Verify(System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"ModeKey\":7}") is
             { Valid: true, EdgeDisplay: "" } && !(specific with { EdgeDisplay = "a\rb" }).Valid &&
             !(specific with { EdgeDisplay = new string('x', 128) }).Valid, "0.0.7 defaults and validated monitor identities");

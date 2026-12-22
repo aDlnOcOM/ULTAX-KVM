@@ -8,15 +8,15 @@ namespace Ultax;
 internal sealed class MonitorMapView : FrameworkElement
 {
     private readonly EdgeMap map;
-    private readonly EdgeTrack? track;
+    private readonly EdgeRoutes routes;
     private readonly Edge blocked;
     private readonly List<(Display Display, Rect Bounds)> targets = [];
     private readonly Action<Display> select;
 
-    internal MonitorMapView(EdgeMap map, EdgeTrack? track, Edge blocked, Action<Display> select)
+    internal MonitorMapView(EdgeMap map, EdgeRoutes routes, Edge blocked, Action<Display> select)
     {
         this.map = map;
-        this.track = track;
+        this.routes = routes;
         this.blocked = blocked;
         this.select = select;
         Height = 174;
@@ -69,9 +69,11 @@ internal sealed class MonitorMapView : FrameworkElement
             var rect = new Rect(x + gap, y + gap, w - 2 * gap, h - 2 * gap);
             targets.Add((screen, rect));
             bool selected = map.Selected == screen;
+            bool paired = !selected && routes.Second?.Monitor == screen;
             var background = selected ? Paint.Gradient("#372E21", "#211E1C", 50) :
+                paired ? Paint.Gradient("#193C35", "#162522", 50) :
                 Paint.Gradient("#252C35", "#191D24", 50);
-            dc.DrawRoundedRectangle(background, Paint.P(selected ? "#EABC77" : "#707987", 1.4), rect, 3, 3);
+            dc.DrawRoundedRectangle(background, Paint.P(selected ? "#EABC77" : paired ? "#72DCB6" : "#707987", 1.4), rect, 3, 3);
             string name = screen.Name.Replace(@"\\.\", "");
             bool detail = rect.Height >= 64 && rect.Width >= 110;
             Caption(dc, rect, name, rect.Width > 104 ? 15 : 12, detail ? -10 : 0, selected ? "#FFDCA4" : "#E8ECF1");
@@ -87,18 +89,24 @@ internal sealed class MonitorMapView : FrameworkElement
                     case Edge.Bottom: dc.DrawLine(warning, rect.BottomLeft, rect.BottomRight); break;
                 }
             }
-            if (track?.Monitor != screen) continue;
-            var pen = Paint.P("#72DCB6", 4);
-            foreach (var range in track.Ranges)
+            DrawTrack(routes.First);
+            DrawTrack(routes.Second);
+
+            void DrawTrack(EdgeTrack? track)
             {
-                bool vertical = track.Side is Edge.Left or Edge.Right;
-                double start = range.First * scale, end = (range.Last + 1) * scale;
-                double line = track.Side switch
+                if (track?.Monitor != screen) return;
+                var pen = Paint.P("#72DCB6", 4);
+                foreach (var range in track.Ranges)
                 {
-                    Edge.Left => rect.Left, Edge.Right => rect.Right, Edge.Top => rect.Top, _ => rect.Bottom
-                };
-                if (vertical) dc.DrawLine(pen, new(line, y + start), new(line, y + end));
-                else dc.DrawLine(pen, new(x + start, line), new(x + end, line));
+                    bool vertical = track.Side is Edge.Left or Edge.Right;
+                    double start = range.First * scale, end = (range.Last + 1) * scale;
+                    double line = track.Side switch
+                    {
+                        Edge.Left => rect.Left, Edge.Right => rect.Right, Edge.Top => rect.Top, _ => rect.Bottom
+                    };
+                    if (vertical) dc.DrawLine(pen, new(line, y + start), new(line, y + end));
+                    else dc.DrawLine(pen, new(x + start, line), new(x + end, line));
+                }
             }
         }
     }

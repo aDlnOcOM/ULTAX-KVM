@@ -10,10 +10,12 @@ internal readonly record struct EdgeRange(int First, int Last)
 
 // All geometry stays on its owner. Only the relative position in the ordered
 // list of usable pixels crosses the network.
-internal sealed class EdgeTrack(Display[] layout, Display monitor, Edge side, EdgeRange[] ranges)
+internal sealed class EdgeTrack(Display[] layout, Display monitor, Edge side, EdgeRange[] ranges, bool shared = false)
 {
     internal Display Monitor => monitor;
     internal Edge Side => side;
+    // Unlike an outside edge, Windows lets the cursor pass right through a seam.
+    internal int Depth => shared ? 8 : 1;
     internal IReadOnlyList<EdgeRange> Ranges => ranges;
     internal int Length { get; } = ranges.Sum(r => r.Count);
     internal ScreenPoint Point(int x, int y) => monitor.Contains(x, y)
@@ -59,12 +61,15 @@ internal sealed class EdgeTrack(Display[] layout, Display monitor, Edge side, Ed
     }
 }
 
-internal sealed class EdgeMap(Display[] screens, string path)
+internal sealed class EdgeMap(Display[] screens, string path, string secondPath = "")
 {
     internal static readonly EdgeMap Empty = new([], "");
     internal IReadOnlyList<Display> Screens => screens;
     internal Display? Selected => path.Length == 0 ? (screens.Length == 1 ? screens[0] : null) :
         screens.FirstOrDefault(d => StringComparer.OrdinalIgnoreCase.Equals(d.Path, path));
+    internal bool HasPair => secondPath.Length != 0;
+    internal Display? Second => HasPair
+        ? screens.FirstOrDefault(d => StringComparer.OrdinalIgnoreCase.Equals(d.Path, secondPath)) : null;
 
     internal bool Valid => screens.Length is > 0 and <= 32 && screens.Count(d => (d.Flags & 1) != 0) == 1 &&
         screens.All(s => !s.Test && s.Width is >= 128 and <= 65536 && s.Height is >= 128 and <= 65536 &&
@@ -113,4 +118,54 @@ internal sealed class EdgeMap(Display[] screens, string path)
         return free.Count == 0 ? (EdgeStatus.Blocked, null) :
             (EdgeStatus.Ready, new EdgeTrack(screens, source, side, free.ToArray()));
     }
+
+    internal static Edge SharedSide(Display first, Display second)
+    {
+        if (Math.Min(first.Y + first.Height, second.Y + second.Height) - Math.Max(first.Y, second.Y) >= 2)
+        {
+            if (first.X + first.Width == second.X) return Edge.Right;
+            if (second.X + second.Width == first.X) return Edge.Left;
+        }
+        if (Math.Min(first.X + first.Width, second.X + second.Width) - Math.Max(first.X, second.X) >= 2)
+        {
+            if (first.Y + first.Height == second.Y) return Edge.Bottom;
+            if (second.Y + second.Height == first.Y) return Edge.Top;
+        }
+        return Edge.Off;
+    }
+
+    internal EdgeRoutes Routes(Crossing? rule, bool receiving, bool paired)
+    {
+        if (rule is not { Valid: true } plan) return new(EdgeStatus.Off);
+        if (!paired || receiving)
+        {
+            var first = Resolve(plan, receiving);
+            if (!paired || first.Status != EdgeStatus.Ready) return new(first.Status, first.Track);
+            var other = Resolve(plan with { Side = plan.Reverse }, true);
+            return other.Status == EdgeStatus.Ready ? new(EdgeStatus.Ready, first.Track, other.Track) :
+                new(other.Status);
+        }
+        if (!Valid) return new(EdgeStatus.Ambiguous);
+        if (path.Length == 0 || !HasPair) return new(EdgeStatus.Choose);
+        if (Selected is not { } a || Second is not { } b) return new(EdgeStatus.Missing);
+        if (SharedSide(a, b) != plan.Side) return new(EdgeStatus.Blocked);
+
+        // Keep both landing points on the very same line in desktop coordinates.
+        bool vertical = plan.Side is Edge.Left or Edge.Right;
+        int startA = vertical ? a.Y : a.X, startB = vertical ? b.Y : b.X;
+        int start = Math.Max(startA, startB);
+        int span = Math.Min(startA + (vertical ? a.Height : a.Width),
+            startB + (vertical ? b.Height : b.Width)) - start - 1;
+        int low = start + Math.Max(plan.Guard, (span * plan.From + 99) / 100);
+        int high = start + Math.Min(span - plan.Guard, span * plan.To / 100);
+        if (high <= low) return new(EdgeStatus.Blocked);
+        return new(EdgeStatus.Ready,
+            new(screens, a, plan.Side, [new(low - startA, high - startA)], true),
+            new(screens, b, plan.Reverse, [new(low - startB, high - startB)], true));
+    }
+}
+
+internal readonly record struct EdgeRoutes(EdgeStatus Status, EdgeTrack? First = null, EdgeTrack? Second = null)
+{
+    internal EdgeTrack? At(Edge side) => First?.Side == side ? First : Second?.Side == side ? Second : null;
 }

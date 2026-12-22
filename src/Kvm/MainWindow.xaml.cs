@@ -466,7 +466,8 @@ public partial class MainWindow : Window
             book.Remember(pair.Device, peerName, ((IPEndPoint)socket.Client.RemoteEndPoint!).Address.ToString());
             SelectProfile(pair.Device);
             if (!Persist()) status = "Профиль действует только до выхода.";
-            using var session = new Link(initiating, new DesktopInput(), NativeClip.GetClipboardSequenceNumber, pair.SupportsEdgeMap);
+            using var session = new Link(initiating, new DesktopInput(), NativeClip.GetClipboardSequenceNumber,
+                pair.SupportsEdgeMap, pair.SupportsPairs);
             link = session;
             ConnectSound(session, pair, ((IPEndPoint)socket.Client.LocalEndPoint!).Address,
                 ((IPEndPoint)socket.Client.RemoteEndPoint!).Address);
@@ -573,7 +574,8 @@ public partial class MainWindow : Window
             for (int i = 0; i < 30 && DesktopInput.ModifiersHeld(); ++i) await Task.Delay(40);
             if (link != session || session.Video.Busy || DisplayPending) return;
             if (DesktopInput.ModifiersHeld()) { Footer.Text = "Отпустите клавиши и повторите переключение."; return; }
-            var track = session.Edges.Track;
+            var state = session.Edges;
+            var track = passage is Crossing path ? state.Routes.At(path.Side) : null;
             var monitors = DesktopEdge.Inventory();
             if (passage != null && session.MappedEdges &&
                 (track == null || !session.Edges.Ready || !track.Matches(monitors)))
@@ -600,8 +602,9 @@ public partial class MainWindow : Window
                     Footer.Text = $"Windows не передала фокус. Нажмите {Shortcut}.";
                     if (passage is Crossing denied) ShowPrompt(session, denied);
                 }
-                else if (passage is Crossing crossing && capture.RequestId != 0)
-                    DesktopEdge.Place(crossing.Side, capture.ReturnOffset, track);
+                else if (passage != null && capture.RequestId != 0 &&
+                    !DesktopEdge.Place(capture.ReturnSide, capture.ReturnOffset, state.Routes.At(capture.ReturnSide)))
+                    Footer.Text = "Ввод на этом ПК. Windows не переместила курсор на выбранный монитор.";
             };
             capture.Show();
             if (capture.IsVisible) capture.Activate();

@@ -85,7 +85,7 @@ internal static partial class SelfTest
         var next = sender.Request(new Crossing(Edge.Top, 200, 30000));
         sender.Receive(new(Op.Grant, next));
         bool oldReturn = false;
-        sender.ReturnOffered += (_,_) => oldReturn = true;
+        sender.ReturnOffered += (_,_,_) => oldReturn = true;
         sender.Receive(new(Op.ReturnEdge, first, 0, 10000));
         Verify(!oldReturn && sender.Current.Id == next, "stale edge return ignored");
     }
@@ -100,7 +100,7 @@ internal static partial class SelfTest
             "busy receiver declines without losing the session");
         sink.AllowEdge = true;
         var returned = System.Threading.Channels.Channel.CreateUnbounded<(int, int)>();
-        source.ReturnOffered += (id, offset) => returned.Writer.TryWrite((id, offset));
+        source.ReturnOffered += (id, offset, _) => returned.Writer.TryWrite((id, offset));
         for (int i = 0; i < 100; i++)
         {
             var crossing = new Crossing((Edge)(1 + i % 4), 200, 3000 + i * 500);
@@ -118,7 +118,7 @@ internal static partial class SelfTest
         Verify(!source.Active && !sink.Down, "100 TLS edge round trips on four sides, simulated input");
     }
 
-    private static async Task Session(bool approve, int version = 6, bool benchmark = false)
+    private static async Task Session(bool approve, int version = 7, bool benchmark = false)
     {
         bool silent = version == 3;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -145,7 +145,8 @@ internal static partial class SelfTest
         Verify(leftPair.SupportsAudio == !silent && rightPair.SupportsAudio == !silent,
             silent ? "0.0.3 protocol fallback without audio" : "audio-capable pairing");
         Verify(leftPair.SupportsVideo == (version >= 5) && rightPair.SupportsVideo == (version >= 5) &&
-            leftPair.SupportsEdgeMap == (version >= 6) && rightPair.SupportsEdgeMap == (version >= 6),
+            leftPair.SupportsEdgeMap == (version >= 6) && rightPair.SupportsEdgeMap == (version >= 6) &&
+            leftPair.SupportsPairs == (version >= 7) && rightPair.SupportsPairs == (version >= 7),
             $"control protocol {version} negotiated video and edge capabilities");
         if (version == 4) return;
         Verify(left.Result.Device == rightId && right.Result.Device == leftId, "paired device IDs");
@@ -161,8 +162,8 @@ internal static partial class SelfTest
             return;
         }
         var sink = new FakeInput();
-        using var source = new Link(true, new FakeInput(), () => 41, leftPair.SupportsEdgeMap);
-        using var target = new Link(false, sink, () => 42, rightPair.SupportsEdgeMap);
+        using var source = new Link(true, new FakeInput(), () => 41, leftPair.SupportsEdgeMap, leftPair.SupportsPairs);
+        using var target = new Link(false, sink, () => 42, rightPair.SupportsEdgeMap, rightPair.SupportsPairs);
         if (silent)
         {
             var run = target.Run(incoming, ct);
@@ -193,9 +194,10 @@ internal static partial class SelfTest
         await Until(() => !target.Active, ct);
         Verify(!sink.Down, "release on return");
         if (leftPair.SupportsEdgeMap) await CheckMappedNetwork(source, target, sink, ct);
+        else await CheckRoundTrips(source, target, sink, ct);
+        if (leftPair.SupportsPairs) await CheckPairNetwork(source, target, sink, ct);
         else
         {
-            await CheckRoundTrips(source, target, sink, ct);
             source.Dispose();
             target.Dispose();
             try { await Task.WhenAll(send, receive).WaitAsync(ct); }
@@ -227,6 +229,7 @@ internal static partial class SelfTest
         CheckClipboardConflicts();
         CheckEdges();
         CheckEdgeMaps();
+        CheckPairs();
         Verify(DesktopInput.UltaxValidate(Op.Key, 30, 1) == 1 &&
                DesktopInput.UltaxValidate(Op.Key, 1, 1) == 0 &&
                DesktopInput.UltaxValidate(Op.Key, 0x15B, 1) == 0 &&
@@ -254,5 +257,6 @@ internal static partial class SelfTest
         await Session(true, 3);
         await Session(true, 4);
         await Session(true, 5);
+        await Session(true, 6);
     }
 }

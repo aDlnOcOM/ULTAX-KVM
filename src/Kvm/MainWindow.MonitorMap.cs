@@ -30,6 +30,7 @@ public partial class MainWindow
             return;
         }
         gate.Reset();
+        otherGate.Reset();
         ClosePrompt();
         foreach (var screen in currentScreens)
         {
@@ -69,36 +70,82 @@ public partial class MainWindow
         _ => ""
     };
 
-    private void ChooseMonitor(string path)
+    private void ChooseMonitor(string path, string next = "", Edge? direction = null)
     {
         if (link?.Active == true || DisplayPending || link?.Video.Busy == true) return;
-        var map = new EdgeMap(edgeMap.Screens.ToArray(), path);
+        var map = new EdgeMap(edgeMap.Screens.ToArray(), path, next);
         if (path.Length > 0 && (!map.Valid || map.Selected == null)) return;
-        if (link is { MappedEdges: true } session && !session.ConfigureEdges(map, controller ? LocalRule : null))
+        Edge side = direction ?? (edgeMap.HasPair ? Edge.Off : edge);
+        if (map.HasPair && (map.Selected is not { } first || map.Second is not { } second ||
+            side == Edge.Off || EdgeMap.SharedSide(first, second) != side)) return;
+        Crossing? plan = side == Edge.Off || paused && direction == null ? null :
+            new(side, edgeDelay, 0, guardSize, zoneFrom, zoneTo);
+        if (link is { } session && !session.ConfigureEdges(map, controller ? plan : null))
         {
             Footer.Text = "Верните управление на ПК A перед сменой монитора.";
             return;
         }
         edgePath = path;
+        secondPath = next;
+        edge = side;
+        if (direction != null) paused = false;
         edgeMap = map;
         RefreshEdgeTimer();
         Switch(View.Edges);
         SaveOptions();
     }
 
+    private void RenderPairChoice(Panel panel, bool locked)
+    {
+        if (edgeMap.Screens.Count < 2 && !edgeMap.HasPair) return;
+        var label = Text("Положение ПК B");
+        label.Margin = new(0,9,0,0);
+        panel.Children.Add(label);
+        var choices = new WrapPanel { Margin = new(0,7,0,0) };
+        panel.Children.Add(choices);
+        var first = edgeMap.Selected;
+        AddButton(choices, "У внешнего края", () => ChooseMonitor(first?.Path ?? "", "", Edge.Off),
+            !edgeMap.HasPair).IsEnabled = !locked && edgeMap.HasPair;
+        if (first != null && edgeMap.Valid && link?.SupportsPairs != false)
+        {
+            foreach (var screen in edgeMap.Screens)
+            {
+                var side = EdgeMap.SharedSide(first, screen);
+                if (side == Edge.Off) continue;
+                string name = first.Name.Replace(@"\\.\", ""), other = screen.Name.Replace(@"\\.\", "");
+                if (side is Edge.Left or Edge.Top) (name, other) = (other, name);
+                string arrow = side is Edge.Top or Edge.Bottom ? " ↕ " : " ↔ ";
+                bool selected = edgeMap.Second == screen && side == edge;
+                var option = AddButton(choices, name + arrow + "ПК B" + arrow + other,
+                    () => ChooseMonitor(first.Path, screen.Path, side), selected);
+                AutomationProperties.SetName(option, $"ПК B между {name} и {other}" + (selected ? ", выбрано" : ""));
+                option.IsEnabled = !locked;
+            }
+        }
+        foreach (Button b in choices.Children) b.Margin = new(0,0,8,4);
+    }
+
     private void RenderMonitorMap(bool receiving)
     {
         if (link is { MappedEdges: false })
         {
-            Section("Режим совместимости", "Для перехода с несколькими мониторами обновите оба ПК до 0.0.8. " +
+            Section("Режим совместимости", "Для перехода с несколькими мониторами установите 0.1.0 на оба ПК. " +
                 "С прежними версиями доступен переход при одном мониторе на каждом ПК. Горячая клавиша работает отдельно.");
+            if (!receiving && edgeMap.HasPair)
+                AddButton(Row(Body), "Сбросить выбор", () => ChooseMonitor("", "", Edge.Off));
             return;
         }
         var state = link?.Edges ?? default;
         var rule = receiving ? state.Rule : LocalRule;
-        var (status, track) = edgeMap.Resolve(rule, receiving);
+        bool paired = receiving ? state.Paired : edgeMap.HasPair;
+        var routes = edgeMap.Routes(rule, receiving, paired);
+        var status = routes.Status;
+        var track = routes.First;
         bool locked = link?.Active == true || link?.Video.Busy == true || DisplayPending;
-        string hint = receiving
+        string hint = paired ? receiving
+            ? "Оба зелёных края возвращают управление на ПК A. Каждый край ведёт на свой монитор."
+            : "ПК B находится между выбранными мониторами. Зелёные полосы показывают место перехода."
+            : receiving
             ? "Выберите монитор для приёма и возврата. Сторону, задержку и границы задаёт ПК A."
             : "Выберите монитор для перехода и возврата. Зелёная линия отмечает доступный участок края.";
         var panel = Section(receiving ? "Монитор приёма" : "Монитор перехода", hint);
@@ -106,7 +153,10 @@ public partial class MainWindow
         {
             Edge blocked = status == EdgeStatus.Blocked && rule is Crossing plan
                 ? receiving ? plan.Reverse : plan.Side : Edge.Off;
-            var diagram = new MonitorMapView(edgeMap, track, blocked, d => ChooseMonitor(d.Path)) { IsEnabled = !locked };
+            var diagram = new MonitorMapView(edgeMap, routes, blocked, d =>
+            {
+                if (d != edgeMap.Selected) ChooseMonitor(d.Path);
+            }) { IsEnabled = !locked };
             AutomationProperties.SetName(diagram, "Схема мониторов этого ПК. Для выбора доступны кнопки под схемой.");
             panel.Children.Add(diagram);
         }
@@ -115,7 +165,10 @@ public partial class MainWindow
         foreach (var screen in edgeMap.Screens)
         {
             bool chosen = edgeMap.Selected == screen;
-            var option = AddButton(buttons, screen.Name.Replace(@"\\.\", ""), () => ChooseMonitor(screen.Path), chosen);
+            var option = AddButton(buttons, screen.Name.Replace(@"\\.\", ""), () =>
+            {
+                if (!chosen || !paired) ChooseMonitor(screen.Path);
+            }, chosen);
             option.IsEnabled = !locked && edgeMap.Valid;
             option.ToolTip = $"{screen.Label}    ·    {screen.Width} × {screen.Height}    ·    X {screen.X}  Y {screen.Y}";
             AutomationProperties.SetName(option, $"{option.ToolTip}" + (chosen ? ", выбрано" : ""));
@@ -131,6 +184,7 @@ public partial class MainWindow
             button.Margin = new(0,0,8,6);
             button.Padding = new(9,8,9,8);
         }
+        if (!receiving) RenderPairChoice(panel, locked);
         var text = Text("");
         text.Margin = new(0,7,0,0);
         AutomationProperties.SetLiveSetting(text, AutomationLiveSetting.Polite);
@@ -138,12 +192,18 @@ public partial class MainWindow
         {
             var latest = link?.Edges ?? default;
             text.Text = locked ? "Настройка доступна после возврата в KVM и остановки удалённого ввода." :
+                paired && link?.SupportsPairs == false ? "Для режима между мониторами обновите оба ПК до 0.1.0." :
                 !edgeMap.Valid ? EdgeProblem(EdgeStatus.Ambiguous, false) :
                 edgeMap.Selected == null ? EdgeProblem(edgePath.Length == 0 ? EdgeStatus.Choose : EdgeStatus.Missing, false) :
                 rule == null ? receiving ? "На ПК A переход выключен." : paused ? "Переходы на паузе." : "Выберите сторону второго ПК." :
+                paired && status == EdgeStatus.Blocked ? receiving ?
+                    "Выберите монитор с двумя свободными краями." :
+                    "Проверьте общую границу мониторов, зону и защиту углов." :
                 status != EdgeStatus.Ready ? EdgeProblem(status, false) :
+                !receiving && paired && latest.Peer == EdgeStatus.Blocked ? "На ПК B выберите монитор с двумя свободными краями." :
                 !receiving && link != null && latest.Peer != EdgeStatus.Ready ? EdgeProblem(latest.Peer, true) :
-                $"{SideLabel(track!.Side)}    ·    {track.Length} пкс    ·    {rule.Value.Delay} мс    ·    " +
+                (paired ? "Два направления" : SideLabel(track!.Side)) +
+                $"    ·    {track!.Length} пкс    ·    {rule.Value.Delay} мс    ·    " +
                     (link == null ? "Проверка второго ПК после подключения" : receiving ? "Встречный край доступен" : "Оба ПК готовы");
             text.Foreground = Paint.B(!locked && status == EdgeStatus.Ready && latest.Ready ? "#72DCB6" : "#F2C681");
         };
@@ -162,16 +222,25 @@ public partial class MainWindow
         Display[] layout = page == 32 ? [first, second] : [first, second, portrait];
         edgePath = page switch { 32 or 33 => "first", 34 => "", 35 => "gone", _ => "portrait" };
         edge = page == 32 ? Edge.Left : Edge.Right;
-        edgeMap = new(layout, edgePath);
+        if (page >= 38)
+        {
+            layout = page == 39 ? [first, second with { X = 320, Y = 1440 }] :
+                page == 40 ? [first] : [first, portrait];
+            edgePath = "first";
+            secondPath = page switch { 39 => "second", 40 => "", 41 => "disconnected", _ => "portrait" };
+            edge = page == 39 ? Edge.Bottom : Edge.Right;
+        }
+        edgeMap = new(layout, edgePath, secondPath);
         peerName = "STUDIO-PC";
-        controller = page != 36;
+        controller = page is not (36 or 40);
         protocol = "TLS 1.3";
-        link = new Link(controller, new SelfTest.FakeInput(), mappedEdges: true);
+        link = new Link(controller, new SelfTest.FakeInput(), mappedEdges: true, edgePairs: page != 42);
         link.ConfigureEdges(edgeMap, controller ? LocalRule : null);
-        if (controller)
+        if (controller && page != 42)
             link.Receive(new(Op.EdgeReply, 1, (int)(page == 37 ? EdgeStatus.Choose : EdgeStatus.Ready)));
-        else
-            link.Receive(new Crossing(Edge.Left, 350, 0, 32, 10, 90).Request(1) with { Kind = Op.EdgePlan });
+        else if (!controller)
+            link.Receive(new Crossing(Edge.Left, 350, 0, 32, 10, 90).Request(1) with
+                { Kind = page == 40 ? Op.EdgePairPlan : Op.EdgePlan });
         Switch(View.Edges);
     }
 }

@@ -6,7 +6,7 @@ namespace Ultax;
 
 internal sealed record Settings(int Key = 8, int Speed = 100, Edge Side = Edge.Off, int Delay = 200,
     int Guard = 32, int From = 0, int To = 100, int Modifiers = 3, string Exclusions = "", int Volume = 70,
-    int Resolution = 1080, int VideoMbps = 8, int ModeKey = 0, string EdgeDisplay = "")
+    int Resolution = 1080, int VideoMbps = 8, int ModeKey = 0, string EdgeDisplay = "", string SecondDisplay = "")
 {
     internal static int ResolveModeKey(int key, int mode) => mode != 0 ? mode : key == 9 ? 10 : 9;
 
@@ -14,7 +14,10 @@ internal sealed record Settings(int Key = 8, int Speed = 100, Edge Side = Edge.O
         Crossing.ValidDelay(Delay) && Crossing.ValidZone(Guard, From, To) && Modifiers is 3 or 5 or 6 &&
         ValidExclusions(Exclusions) && Volume is >= 0 and <= 100 && Resolution is 720 or 1080 &&
         VideoMbps is 0 or 4 or 8 or 16 && (ModeKey == 0 || ModeKey is >= 6 and <= 10 && ModeKey != Key) &&
-        EdgeDisplay is { Length: <= 127 } && !EdgeDisplay.Any(char.IsControl);
+        EdgeDisplay is { Length: <= 127 } && !EdgeDisplay.Any(char.IsControl) &&
+        SecondDisplay is { Length: <= 127 } && !SecondDisplay.Any(char.IsControl) &&
+        (SecondDisplay.Length == 0 || EdgeDisplay.Length > 0 && Side != Edge.Off &&
+            !StringComparer.OrdinalIgnoreCase.Equals(EdgeDisplay, SecondDisplay));
 
     internal static bool ValidExclusions(string? list) => list is { Length: <= 512 } &&
         !list.Any(char.IsControl) && list.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
