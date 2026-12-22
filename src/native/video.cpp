@@ -33,7 +33,7 @@ API HANDLE UltaxAttach() noexcept
 
 struct Screen {
     HMONITOR monitor;
-    int width, height, flags;
+    int width, height, flags, x, y;
     wchar_t name[32], title[64], path[128];
 };
 
@@ -70,6 +70,8 @@ static BOOL CALLBACK collect(HMONITOR handle, HDC, LPRECT, LPARAM data)
     screen.monitor = handle;
     screen.width = info.rcMonitor.right - info.rcMonitor.left;
     screen.height = info.rcMonitor.bottom - info.rcMonitor.top;
+    screen.x = info.rcMonitor.left;
+    screen.y = info.rcMonitor.top;
     screen.flags = (info.dwFlags & MONITORINFOF_PRIMARY) ? 1 : 0;
     wcscpy_s(screen.name, info.szDevice);
     for (auto& path : list.paths) {
@@ -90,7 +92,8 @@ static BOOL CALLBACK collect(HMONITOR handle, HDC, LPRECT, LPARAM data)
     return TRUE;
 }
 
-API int UltaxScreens(Screen* screens, int limit) noexcept
+// The original export had a smaller stride. Reject a mixed installation.
+API int UltaxScreensV2(Screen* screens, int limit) noexcept
 try {
     if (!screens || limit < 1 || limit > 64) return -1;
     Inventory list{screens, limit, 0, {}};
@@ -122,7 +125,7 @@ API Capture* UltaxCapture(HMONITOR monitor, const wchar_t* path, UINT w, UINT h)
         capture->prepare(w, h);
         // Recheck identity after binding. Windows can reuse an HMONITOR after hotplug.
         Screen screens[32]{};
-        int n = UltaxScreens(screens, ARRAYSIZE(screens));
+        int n = UltaxScreensV2(screens, ARRAYSIZE(screens));
         for (int i = 0; i < n; ++i) {
             if (screens[i].monitor == monitor && !(screens[i].flags & 4) && !_wcsicmp(path, screens[i].path)) {
                 capture->session.StartCapture();

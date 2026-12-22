@@ -16,7 +16,8 @@ internal static partial class SelfTest
             VideoDevice.UltaxReadCapture(0, [], 0) < 0, "display inventory and missing monitor rejected without capture");
         var portrait = new Display(1, 1440, 2560, 0, "DISPLAY1", "", "a");
         var desktop = portrait with { Flags = 1 };
-        var target = new Display(2, 1920, 1080, 10, "DISPLAY2", "ULTAX", "b");
+        var target = new Display(2, 1920, 1080, 10, "DISPLAY2", "ULTAX", "b", -1920, 250);
+        await CheckModes(desktop, target);
         var plan = new VirtualDisplay([desktop]);
         Verify(plan.Available && !new VirtualDisplay([desktop, target]).Available &&
             !new VirtualDisplay([desktop with { Path = "" }]).Available, "virtual attach requires a known initial layout");
@@ -109,8 +110,13 @@ internal static partial class SelfTest
     {
         a.EnableVideo(left.SupportsVideo);
         b.EnableVideo(right.SupportsVideo);
+        Verify(a.Request() != 0, "KVM available before quick switch");
+        await Until(() => a.Active && b.Active, ct);
+        a.Return();
         a.OfferVideo(1280, 720);
         await Until(() => b.Video.Busy, ct);
+        Verify(!a.Active && !b.Active && !b.Video.Accepted && b.Request() == 0 &&
+            a.Audio.Live && b.Audio.Live, "KVM release arrives before video consent and audio stays live");
         b.StopVideo(b.Video.Id);
         await Until(() => !a.Video.Busy, ct);
         Verify(!a.Video.Accepted && !b.Video.Busy, "video rejection leaves control connection open");
@@ -168,6 +174,24 @@ internal static partial class SelfTest
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
         Verify(write.IsCompleted && read.IsCompleted && !a.Video.Busy && !b.Video.Busy, "viewer stop releases both video workers");
         Verify(a.Access.Send && b.Access.Receive, "video stop preserves clipboard permissions");
+        for (int i = 0; i < 5; ++i)
+        {
+            if (a.Request() == 0) throw new InvalidOperationException("Cannot return to KVM");
+            await Until(() => a.Active && b.Active, ct);
+            a.Return();
+            if (!a.OfferVideo(1280, 720)) throw new InvalidOperationException("Cannot switch to video");
+            await Until(() => b.Video.Busy, ct);
+            if (b.Video.Accepted || b.AcceptVideo(route with { Accepted = false }) || !b.AcceptVideo(b.Video))
+                throw new InvalidOperationException("Consent did not match current offer");
+            await Until(() => a.Video.Accepted, ct);
+            var current = a.VideoToken(a.Video);
+            if (i % 2 == 0) a.StopVideo(a.Video.Id);
+            else b.StopVideo(b.Video.Id);
+            await Until(() => !a.Video.Busy && !b.Video.Busy, ct);
+            if (!current.IsCancellationRequested || a.Active || b.Active) throw new InvalidOperationException();
+        }
+        Verify(a.Audio.Live && b.Audio.Live && a.Access.Send && b.Access.Receive,
+            "five KVM/video cycles with independent consent, stop from either PC, audio and clipboard intact");
         a.SetAccess(Share.Off);
         b.SetAccess(Share.Off);
     }

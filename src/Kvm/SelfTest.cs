@@ -7,7 +7,7 @@ namespace Ultax;
 
 internal static partial class SelfTest
 {
-    private sealed class FakeInput : IInput
+    internal sealed class FakeInput : IInput
     {
         public volatile bool Down;
         public volatile bool AllowEdge = true;

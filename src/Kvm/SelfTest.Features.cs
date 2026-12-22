@@ -13,7 +13,12 @@ internal static partial class SelfTest
         var next = Guid.NewGuid();
         var config = new Profiles { Defaults = old };
         config.Remember(first, "DEVICE", "192.168.0.5");
-        var specific = new Settings(9, 80, Edge.Top, 50, 16, 25, 75, 6, "game.exe, studio.exe", 45, 720, 4);
+        var specific = new Settings(9, 80, Edge.Top, 50, 16, 25, 75, 6, "game.exe, studio.exe", 45, 720, 4, 7);
+        Verify(System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"Key\":9}") is { Valid: true, ModeKey: 0 } &&
+            Settings.ResolveModeKey(9, 0) == 10 && Settings.ResolveModeKey(8, 0) == 9 &&
+            Settings.ResolveModeKey(8, 7) == 7, "old profiles automatically choose a separate video shortcut");
+        Verify(!(specific with { ModeKey = 9 }).Valid && !(specific with { ModeKey = 11 }).Valid &&
+            !(specific with { ModeKey = -1 }).Valid, "mode shortcut cannot conflict or use reserved keys");
         Verify(System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"Volume\":45}") is
             { Valid: true, VideoMbps: 8, Resolution: 1080 }, "0.0.5 profiles inherit video defaults");
         Verify(!(specific with { Resolution = 0 }).Valid && !(specific with { VideoMbps = 500 }).Valid,

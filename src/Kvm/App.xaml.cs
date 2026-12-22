@@ -17,7 +17,7 @@ public partial class App : Application
         {
             try
             {
-                var displays = VideoDevice.List().Select(s => new { s.Name, s.Title, s.Width, s.Height,
+                var displays = VideoDevice.List().Select(s => new { s.Name, s.Title, s.Width, s.Height, s.X, s.Y,
                     Primary = (s.Flags & 1) != 0, Indirect = (s.Flags & 2) != 0, s.Ultax, s.Available });
                 Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(
                     new { UltaxAdapter = VideoDevice.UltaxHasAdapter() == 1, Displays = displays }));
@@ -42,6 +42,7 @@ public partial class App : Application
                 if (handle == 0) throw new InvalidOperationException("Missing native window handle.");
                 window.Close();
                 Console.WriteLine("PASS initialize and close the hidden main window");
+                Ultax.MainWindow.CheckModeUI();
                 Task.Run(SelfTest.Run).GetAwaiter().GetResult();
                 Shutdown(0);
             }
@@ -82,7 +83,7 @@ public partial class App : Application
         }
         Console.WriteLine("PASS control window layouts (manual and edge).");
         double minimum = double.PositiveInfinity;
-        const int states = 25;
+        const int states = 31;
         for (int i = 0; i < states * 2; ++i)
         {
             var window = new MainWindow(true);

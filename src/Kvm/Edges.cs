@@ -110,6 +110,14 @@ internal static class DesktopEdge
     internal static bool Single => GetSystemMetrics(80) == 1;
     internal static bool Free => DesktopInput.UltaxDesktopReady() != 0 && UltaxBusy() == 0;
 
+    internal static void ReturnCursor(VirtualDisplay plan)
+    {
+        var cursor = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
+        if (DesktopInput.UltaxDesktopReady() == 0 || !GetCursorInfo(ref cursor)) return;
+        if (plan.ReturnPoint(VideoDevice.List(), cursor.X, cursor.Y) is { } point)
+            SetCursorPos(point.X, point.Y);
+    }
+
     internal static ScreenPoint Read()
     {
         var c = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };

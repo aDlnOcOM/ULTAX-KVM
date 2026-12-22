@@ -9,8 +9,12 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Ultax;
 
-internal sealed record Display(nint Handle, int Width, int Height, int Flags, string Name, string Title, string Path)
+internal sealed record Display(nint Handle, int Width, int Height, int Flags, string Name, string Title, string Path,
+    int X = 0, int Y = 0)
 {
+    internal bool Contains(int x, int y) => x >= X && y >= Y && (long)x - X < Width && (long)y - Y < Height;
+    internal bool Overlaps(Display other) => X < (long)other.X + other.Width && other.X < (long)X + Width &&
+        Y < (long)other.Y + other.Height && other.Y < (long)Y + Height;
     internal bool Test => Handle == 0;
     internal bool Ultax => (Flags & 8) != 0;
     internal static readonly Display Pattern = new(0, 1280, 720, 0, "Тест", "Цветовые полосы", "");
@@ -32,7 +36,7 @@ internal static class VideoDevice
     private struct Screen
     {
         public nint Handle;
-        public int Width, Height, Flags;
+        public int Width, Height, Flags, X, Y;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Name;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Title;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Path;
@@ -40,7 +44,7 @@ internal static class VideoDevice
 
     [DllImport("UltaxVideo")] internal static extern SafeFileHandle UltaxAttach();
     [DllImport("UltaxVideo")] internal static extern int UltaxHasAdapter();
-    [DllImport("UltaxVideo")] private static extern int UltaxScreens([Out] Screen[] screens, int count);
+    [DllImport("UltaxVideo")] private static extern int UltaxScreensV2([Out] Screen[] screens, int count);
     [DllImport("UltaxVideo", CharSet = CharSet.Unicode, ExactSpelling = true)]
     internal static extern nint UltaxCapture(nint monitor, string path, int width, int height);
     [DllImport("UltaxVideo")] internal static extern int UltaxReadCapture(nint capture, [Out] byte[] buffer, int capacity);
@@ -49,10 +53,10 @@ internal static class VideoDevice
     internal static Display[] List()
     {
         var result = new Screen[32];
-        int count = UltaxScreens(result, result.Length);
+        int count = UltaxScreensV2(result, result.Length);
         if (count < 0) throw new IOException("Не удалось получить список экранов.");
         return result.Take(count).Select(s =>
-            new Display(s.Handle, s.Width, s.Height, s.Flags, s.Name, s.Title, s.Path)).ToArray();
+            new Display(s.Handle, s.Width, s.Height, s.Flags, s.Name, s.Title, s.Path, s.X, s.Y)).ToArray();
     }
 }
 

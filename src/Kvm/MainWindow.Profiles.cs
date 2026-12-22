@@ -16,11 +16,14 @@ public partial class MainWindow
     private int guardSize = 32, zoneFrom, zoneTo = 100, modifiers = 3;
     private string exclusions = "";
     private string Shortcut => Chord(modifiers) + " + F" + key;
+    private int modeKey;
+    private int ModeKey => Settings.ResolveModeKey(key, modeKey);
+    private string ModeShortcut => Chord(modifiers) + " + F" + ModeKey;
     private static string Chord(int mask) => mask switch { 6 => "Ctrl + Shift", 5 => "Alt + Shift", _ => "Ctrl + Alt" };
     private static string ProfilePath => Path.ChangeExtension(SettingsFile, ".json");
     private string ProfileName => book.Devices.GetValueOrDefault(selectedId)?.Label ?? "По умолчанию";
     private Settings Snapshot() => new(key, (int)Math.Round(speed * 100), edge, edgeDelay,
-        guardSize, zoneFrom, zoneTo, modifiers, exclusions, volume, resolution, videoMbps);
+        guardSize, zoneFrom, zoneTo, modifiers, exclusions, volume, resolution, videoMbps, modeKey);
 
     private void LoadProfiles()
     {
@@ -48,6 +51,7 @@ public partial class MainWindow
         selectedId = id;
         var opt = book.Devices.GetValueOrDefault(id)?.Options ?? book.Defaults;
         key = opt.Key;
+        modeKey = opt.ModeKey;
         speed = opt.Speed / 100.0;
         edge = opt.Side;
         edgeDelay = opt.Delay;
@@ -200,20 +204,23 @@ public partial class MainWindow
         });
     }
 
-    private void SetShortcut(int mask, int function)
+    private void SetShortcut(int mask, int function, int? show = null)
     {
-        var old = (modifiers, key);
-        (modifiers, key) = (mask, function);
-        RefreshKey();
-        if (!registered && link != null)
+        int choice = show ?? modeKey;
+        if (choice == function)
         {
-            (modifiers, key) = old;
-            RefreshKey();
-            Footer.Text = "Сочетание занято. Выберите другое.";
+            Footer.Text = "Клавиша занята показом. Выберите «Авто» в настройках показа.";
             return;
         }
+        if (link != null && !hotkeys.TrySet(mask, function,
+            quickSource == null ? 0 : Settings.ResolveModeKey(function, choice)))
+        {
+            Footer.Text = "Сочетание занято. Прежние настройки сохранены.";
+            return;
+        }
+        (modifiers, key, modeKey) = (mask, function, choice);
         Switch(View.Options);
-        selectedOption?.Focus();
+        if (show == null) selectedOption?.Focus();
         SaveOptions();
     }
 }
