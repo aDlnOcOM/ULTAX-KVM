@@ -15,6 +15,13 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args.Contains("--drop-check"))
+        {
+            ShutdownMode = ShutdownMode.OnMainWindowClose;
+            MainWindow = new DropCheck();
+            MainWindow.Show();
+            return;
+        }
         if (e.Args.Contains("--displays"))
         {
             try
@@ -68,6 +75,7 @@ public partial class App : Application
                 surface.Close();
                 Console.WriteLine("PASS physical bounds of a hidden per-monitor WPF surface");
                 Ultax.MainWindow.CheckModeUI();
+                DropCheck.CheckFileList();
                 Task.Run(SelfTest.Run).GetAwaiter().GetResult();
                 Shutdown(0);
             }
@@ -110,6 +118,7 @@ public partial class App : Application
     private static void Render()
     {
         Directory.CreateDirectory("out");
+        DropCheck.Preview();
         using var session = new Link(true, new DesktopInput());
         foreach (Crossing? crossing in new Crossing?[] { null, new(Edge.Right, 200, 32000) })
         {

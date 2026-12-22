@@ -26,7 +26,7 @@ internal static class ClipboardFiles
             (".lnk" or ".url" or ".scf" or ".library-ms" or ".search-ms" or ".website");
     }
 
-    private static FileInfo LocalFile(string path)
+    internal static FileInfo LocalFile(string path)
     {
         if (!Path.IsPathFullyQualified(path) || path.Length < 4 || !char.IsAsciiLetter(path[0]) ||
             path[1] != ':' || path[2] != '\\' || path.AsSpan(2).Contains(':') ||
