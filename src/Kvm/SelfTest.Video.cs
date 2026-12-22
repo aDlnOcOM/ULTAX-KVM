@@ -158,7 +158,9 @@ internal static partial class SelfTest
         b.TextArrived += value => text.TrySetResult(value);
         a.SetAccess(Share.Send);
         b.SetAccess(Share.Receive);
-        await Until(() => a.Access.Send && b.Access.Receive, ct);
+        // The last test left B in Both mode. Its old permission also allows
+        // sending, but an offer using that obsolete epoch must be rejected.
+        await Until(() => a.Access.Remote == Share.Receive && b.Access.Remote == Share.Send, ct);
         Verify(a.OfferText("Тест во время показа", 41, a.Access), "text queued while first video frame is pending");
         var copy = await text.Task.WaitAsync(ct);
         Verify(b.CanApply(copy) && copy.Text == "Тест во время показа" && acknowledged == 0 && frames == 1,
