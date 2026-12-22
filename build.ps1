@@ -57,4 +57,23 @@ if ($Preview) {
 Copy-Item -LiteralPath '.\README.md', '.\LICENSE' -Destination $output -Force
 New-Item -ItemType Directory -Path "$output\docs" -Force | Out-Null
 Copy-Item -LiteralPath '.\docs\virtual-display.md' -Destination "$output\docs" -Force
-Compress-Archive -Path $output -DestinationPath '.\dist\ULTAXKVM-0.0.8-win-x64.zip' -Force
+$expected = @(
+    'ULTAXKVM.exe', 'ULTAXKVM.dll', 'ULTAXKVM.deps.json', 'ULTAXKVM.runtimeconfig.json',
+    'UltaxInput.dll', 'UltaxAudio.dll', 'UltaxVideo.dll', 'UltaxCodec.dll',
+    'README.md', 'LICENSE', 'Fonts\LICENSE.txt', 'docs\virtual-display.md'
+)
+$files = Get-ChildItem -LiteralPath $output -File -Force -Recurse |
+    ForEach-Object { $_.FullName.Substring($output.Length + 1) }
+$mismatch = Compare-Object $expected $files
+if ($mismatch) { throw "Unexpected or missing release files: $($mismatch.InputObject -join ', ')" }
+$version = ([xml](Get-Content -LiteralPath '.\src\Kvm\Kvm.csproj' -Raw)).Project.PropertyGroup.Version
+$product = (Get-Item -LiteralPath "$output\ULTAXKVM.exe").VersionInfo.ProductVersion
+if ($version -notmatch '^\d+\.\d+\.\d+$' -or $product.Split('+')[0] -ne $version) {
+    throw "Unexpected release version: $product"
+}
+$name = "ULTAXKVM-$version-win-x64.zip"
+$zip = Join-Path $PSScriptRoot "dist\$name"
+Compress-Archive -LiteralPath $output -DestinationPath $zip -Force
+$sha256 = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText("$zip.sha256", "$sha256  $name" + [char]10, [Text.Encoding]::ASCII)
+Write-Output "$sha256  $name"
