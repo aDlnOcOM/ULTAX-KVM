@@ -22,14 +22,12 @@ std::array<bool, 5> held_buttons{};
 
 bool valid(int kind, int x, int y) {
     switch (kind) {
-    case 10: return x >= -8192 && x <= 8192 && y >= -8192 && y <= 8192;
+    case 10: case 14: return x >= -8192 && x <= 8192 && y >= -8192 && y <= 8192;
     case 11: return x >= 0 && x < 5 && (y == 0 || y == 1);
     case 12: return (x == 0 || x == 1) && y >= -32768 && y <= 32767;
     case 13: {
         const int scan = x & 255;
-        // Escape and Windows keys are reserved for the local desktop.
-        return x >= 0 && x < 512 && scan > 1 && scan < 128 &&
-               x != 0x15B && x != 0x15C && (y == 0 || y == 1);
+        return x >= 0 && x < 512 && (x == 1 || (scan > 1 && scan < 128)) && (y == 0 || y == 1);
     }
     default: return false;
     }
@@ -40,6 +38,12 @@ bool apply(int kind, int x, int y) {
     INPUT event{};
     bool* bit = nullptr;
     switch (kind) {
+    case 14: {
+        // The sender already applied the Windows pointer curve and the profile.
+        // A second relative SendInput would apply the receiver's acceleration.
+        POINT point{};
+        return GetCursorPos(&point) && SetCursorPos(point.x + x, point.y + y);
+    }
     case 10:
         event.mi.dx = x;
         event.mi.dy = y;
@@ -103,7 +107,7 @@ API UltaxDesktopReady() {
     return ok;
 }
 
-// Register only the mouse, only in the foreground. No global keyboard hooks.
+// Raw mouse input is registered only for the foreground control window.
 API UltaxWatchMouse(HWND target) {
     RAWINPUTDEVICE device{1, 2, target ? 0UL : RIDEV_REMOVE, target};
     return RegisterRawInputDevices(&device, 1, sizeof(device));

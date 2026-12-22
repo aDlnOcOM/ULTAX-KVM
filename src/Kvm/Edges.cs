@@ -8,7 +8,9 @@ internal enum Edge { Off, Left, Right, Top, Bottom }
 // Side is the edge on computer A. Offset runs from top to bottom or left to right.
 internal readonly record struct Crossing(Edge Side, int Delay, int Offset, int Guard = 32, int From = 0, int To = 100)
 {
-    internal static bool ValidDelay(int delay) => delay is 50 or 100 or 200 or 350 or 500 or 750;
+    internal static bool ValidDelay(int delay) => delay is 0 or 50 or 100 or 200 or 350 or 500 or 750;
+    internal static int EffectiveDelay(int delay, bool paired, bool modern) =>
+        delay == 0 && (paired || !modern) ? 50 : delay;
     internal static bool ValidZone(int guard, int from, int to) =>
         guard is >= 0 and <= 128 && from >= 0 && to <= 100 && from <= to - 5 && to >= 5;
     internal bool Valid => Side is >= Edge.Left and <= Edge.Bottom && ValidDelay(Delay) &&
@@ -155,7 +157,7 @@ internal static class DesktopEdge
     internal static bool Allowed(WindowRecovery.Bounds area, int x, int y) =>
         x >= area.Left && y >= area.Top && x < area.Right && y < area.Bottom;
 
-    private static bool Move(int x, int y) =>
+    internal static bool Move(int x, int y) =>
         GetClipCursor(out var area) && Allowed(area, x, y) && SetCursorPos(x, y);
 
     internal static bool Place(Edge edge, int offset, EdgeTrack? track = null)

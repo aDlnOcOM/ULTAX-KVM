@@ -81,13 +81,15 @@ internal static class Lan
 internal sealed class PairingRejected : Exception;
 
 internal sealed record PairedConnection(SslStream Stream, string Name, Guid Device, X509Certificate2 Certificate,
-    byte[] PeerPin, bool SupportsAudio, bool SupportsVideo, bool SupportsEdgeMap, bool SupportsPairs) : IDisposable
+    byte[] PeerPin, bool SupportsAudio, bool SupportsVideo, bool SupportsEdgeMap, bool SupportsPairs,
+    bool SupportsV8) : IDisposable
 {
     public void Dispose() { Stream.Dispose(); Certificate.Dispose(); }
 }
 
 internal static partial class Pairing
 {
+    private static readonly SslApplicationProtocol Desktop = new("ultax-kvm/8");
     private static readonly SslApplicationProtocol Pairs = new("ultax-kvm/7");
     private static readonly SslApplicationProtocol Mapped = new("ultax-kvm/6");
     private static readonly SslApplicationProtocol Protocol = new("ultax-kvm/5");
@@ -129,7 +131,7 @@ internal static partial class Pairing
     }
 
     internal static async Task<PairedConnection> Authenticate(TcpClient socket, bool controller,
-        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 7)
+        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 8)
     {
         socket.NoDelay = true;
         var cert = Identity();
@@ -137,7 +139,8 @@ internal static partial class Pairing
         {
             3 => [Legacy], 4 => [WithSound, Legacy], 5 => [Protocol, WithSound, Legacy],
             6 => [Mapped, Protocol, WithSound, Legacy],
-            _ => [Pairs, Mapped, Protocol, WithSound, Legacy]
+            7 => [Pairs, Mapped, Protocol, WithSound, Legacy],
+            _ => [Desktop, Pairs, Mapped, Protocol, WithSound, Legacy]
         };
         var stream = new SslStream(socket.GetStream(), false, Provisional);
         try
@@ -156,7 +159,8 @@ internal static partial class Pairing
                     EnabledSslProtocols = Allowed, ApplicationProtocols = protocols,
                     AllowRenegotiation = false, AllowTlsResume = false
                 }, ct);
-            bool pairs = stream.NegotiatedApplicationProtocol == Pairs;
+            bool desktop = stream.NegotiatedApplicationProtocol == Desktop;
+            bool pairs = desktop || stream.NegotiatedApplicationProtocol == Pairs;
             bool mapped = pairs || stream.NegotiatedApplicationProtocol == Mapped;
             bool video = mapped || stream.NegotiatedApplicationProtocol == Protocol;
             bool audio = video || stream.NegotiatedApplicationProtocol == WithSound;
@@ -188,7 +192,7 @@ internal static partial class Pairing
                 char.GetUnicodeCategory(c) is System.Globalization.UnicodeCategory.Format
                 or System.Globalization.UnicodeCategory.LineSeparator
                 or System.Globalization.UnicodeCategory.ParagraphSeparator)) throw new InvalidDataException();
-            return new(stream, host, peerId, cert, peer, audio, video, mapped, pairs);
+            return new(stream, host, peerId, cert, peer, audio, video, mapped, pairs, desktop);
         }
         catch { stream.Dispose(); cert.Dispose(); throw; }
     }
@@ -197,8 +201,8 @@ internal static partial class Pairing
 internal enum Op
 {
     Ping = 1, Pong, Request, Grant, Release, ReturnEdge, Decline, EdgePlan, EdgeReply,
-    Move = 10, Button, Wheel, Key,
-    ClipMode = 20, ClipOffer, ClipPull, ClipData, ClipAck, ClipAbort,
+    Move = 10, Button, Wheel, Key, PixelMove,
+    ClipMode = 20, ClipOffer, ClipPull, ClipData, ClipAck, ClipAbort, ClipImage, ClipFiles, ClipDrag, DragEnd, DragReady = 31,
     AudioChoice = 30,
     VideoOffer = 40, VideoAccept, VideoStop, VideoFrame, VideoAck, VideoFormat,
     EdgePairPlan = 50
@@ -230,7 +234,7 @@ internal interface IInput
 // TCP provides ordering within this authenticated connection. Each takeover
 // uses a fresh grant id. A delayed grant can never reactivate local capture.
 internal sealed partial class Link(bool controller, IInput input, Func<uint>? revision = null,
-    bool mappedEdges = false, bool edgePairs = false) : IDisposable
+    bool mappedEdges = false, bool edgePairs = false, bool desktop = false) : IDisposable
 {
     private readonly Channel<Frame> output = Channel.CreateBounded<Frame>(new BoundedChannelOptions(512)
         { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
@@ -245,6 +249,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
     internal event Action<bool>? Changed;
     internal bool Active { get { lock (gate) return active != 0; } }
     internal bool Controller => controller;
+    internal bool SupportsV8 => desktop;
     internal (int Id, Crossing? Route) Current
     {
         get { lock (gate) return (active, active == 0 ? null : route); }
@@ -309,7 +314,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                 case Op.EdgePlan or Op.EdgePairPlan or Op.EdgeReply:
                     ReceiveEdgePlan(packet);
                     break;
-                case >= Op.ClipMode and <= Op.ClipAbort:
+                case >= Op.ClipMode and <= Op.DragEnd or Op.DragReady:
                     ReceiveClip(packet, block);
                     break;
                 case Op.AudioChoice:
@@ -368,7 +373,9 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                     input.Release();
                     Changed?.Invoke(false);
                     break;
-                case Op.Move or Op.Wheel or Op.Button or Op.Key when !controller && packet.Id == active:
+                case Op.Move or Op.Wheel or Op.Button or Op.Key or Op.PixelMove when !controller && packet.Id == active:
+                    if (!desktop && (packet.Kind == Op.PixelMove || packet.Kind == Op.Key && packet.X is 1 or 0x15b or 0x15c))
+                        throw new InvalidDataException("Input requires protocol 8.");
                     if (!input.Apply(packet)) throw new InvalidOperationException("Windows не приняла ввод.");
                     break;
                 default: throw new InvalidDataException();
@@ -386,7 +393,8 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
             byte[]? data = null;
             if (packet.Kind == Op.ClipData)
             {
-                if (packet.X is < 1 or > ClipBlock) throw new InvalidDataException("Invalid clipboard frame.");
+                if (packet.X < 1 || packet.X > (desktop ? ClipBlock : TextBlockSize))
+                    throw new InvalidDataException("Invalid clipboard frame.");
                 data = new byte[packet.X];
                 await stream.ReadExactlyAsync(data, stop.Token);
             }
