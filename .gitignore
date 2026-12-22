@@ -1,0 +1,6 @@
+/out/
+/dist/
+/src/Kvm/bin/
+/src/Kvm/obj/
+/.dotnet/
+/.ruff_cache/

@@ -1,0 +1,533 @@
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Authentication;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace Axis;
+
+public partial class MainWindow : Window
+{
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
+
+    private enum View { Home, Connection, Options, Help }
+    private View current;
+    private IPAddress[] addresses;
+    private int selectedIp;
+    private string address => addresses.ElementAtOrDefault(selectedIp)?.ToString() ?? "Нет локальной сети";
+    private string destination = "";
+    private string peerName = "", protocol = "", status = "";
+    private string? code;
+    private TaskCompletionSource<bool>? approval;
+    private CancellationTokenSource? connecting;
+    private bool controller;
+    private Link? link;
+    private ControlWindow? control;
+    private Window? warning;
+    private Button? selectedOption;
+    private nint hwnd;
+    private bool registered, exiting, starting;
+    private int key = 8;
+    private double speed = 1;
+    private static readonly string SettingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "AxisKVM", "settings.txt");
+    private readonly DispatcherTimer check = new() { Interval = TimeSpan.FromMilliseconds(350) };
+
+    public MainWindow() : this(false) { }
+    internal MainWindow(bool preview)
+    {
+        InitializeComponent();
+        HomeNav.TabIndex = 0;
+        ConnectNav.TabIndex = 1;
+        OptionsNav.TabIndex = 2;
+        HelpNav.TabIndex = 3;
+        Action.TabIndex = 4;
+        OtherMonitor.TabIndex = 5;
+        addresses = preview ? [IPAddress.Parse("192.168.1.24")] : Lan.Addresses();
+        if (!preview) LoadOptions();
+        LocalName.Text = preview ? "DESKTOP-A" : Environment.MachineName;
+        Port.Text = Lan.Port.ToString();
+        LeftMonitor.Number = 1;
+        Switch(View.Home);
+        if (preview) return;
+        SourceInitialized += (_,_) =>
+        {
+            hwnd = new WindowInteropHelper(this).Handle;
+            if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+            {
+                const int cornerPreference = 33;
+                int square = 1;
+                DwmSetWindowAttribute(hwnd, cornerPreference, ref square, sizeof(int));
+            }
+            HwndSource.FromHwnd(hwnd)?.AddHook(Messages);
+            Height = Math.Max(MinHeight, Math.Min(Height, SystemParameters.WorkArea.Height-20));
+            Width = Math.Max(MinWidth, Math.Min(Width, SystemParameters.WorkArea.Width-20));
+            MaxHeight = SystemParameters.WorkArea.Height;
+            RefreshKey();
+        };
+        StateChanged += (_,_) => Root.Margin = WindowState == WindowState.Maximized ? new Thickness(6) : new Thickness(0);
+        check.Tick += (_,_) =>
+        {
+            if (link != null && DesktopInput.AxisDesktopReady() == 0) Cancel("Рабочий стол недоступен. Подключитесь заново.");
+            if (DesktopInput.NeedsCleanup && DesktopInput.AxisDesktopReady() != 0) new DesktopInput().Release();
+        };
+        check.Start();
+        SystemEvents.SessionSwitch += SessionChanged;
+        SystemEvents.PowerModeChanged += PowerChanged;
+        Closing += (_,_) =>
+        {
+            exiting = true;
+            SystemEvents.SessionSwitch -= SessionChanged;
+            SystemEvents.PowerModeChanged -= PowerChanged;
+            check.Stop();
+            Cancel("");
+            if (registered) DesktopInput.UnregisterHotKey(hwnd, 1);
+        };
+    }
+
+    private void SessionChanged(object sender, SessionSwitchEventArgs e) =>
+        Dispatcher.InvokeAsync(() => Cancel("Сеанс Windows изменился."));
+    private void PowerChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Suspend) Dispatcher.InvokeAsync(() => Cancel("Переход в спящий режим."));
+    }
+
+    private void LoadOptions()
+    {
+        try
+        {
+            if (!File.Exists(SettingsFile)) return;
+            string[] settings = File.ReadAllLines(SettingsFile);
+            if (settings.Length != 2) return;
+            if (int.TryParse(settings[0], out int k) && k is >= 6 and <= 10) key = k;
+            if (int.TryParse(settings[1], out int s) && s is >= 25 and <= 200) speed = s / 100.0;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { status = "Не удалось прочитать настройки."; }
+    }
+
+    private void SaveOptions()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)!);
+            File.WriteAllLines(SettingsFile, [key.ToString(), ((int)Math.Round(speed * 100)).ToString()]);
+            Footer.Text = "Настройки сохранены на этом ПК";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Footer.Text = "Настройки действуют только до выхода."; }
+    }
+
+    private nint Messages(nint win, int message, nint w, nint l, ref bool handled)
+    {
+        if (message == 0x312 && w == 1)
+        {
+            handled = true;
+            if (!controller) Cancel("Соединение закрыто на этом ПК.");
+            else if (control != null) control.Close();
+            else _ = StartControl();
+        }
+        return 0;
+    }
+
+    private void RefreshKey()
+    {
+        if (registered) DesktopInput.UnregisterHotKey(hwnd, 1);
+        registered = link != null && DesktopInput.RegisterHotKey(hwnd, 1, 0x4003, (uint)(111 + key));
+        if (link != null && !registered) Footer.Text = "Сочетание занято. Выберите другую клавишу в разделе «Управление».";
+    }
+
+    private void Minimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void Maximize(object sender, RoutedEventArgs e) =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    private void Exit(object sender, RoutedEventArgs e) => Close();
+    private void HomeClick(object sender, RoutedEventArgs e) => Switch(View.Home);
+    private void ConnectClick(object sender, RoutedEventArgs e) => Switch(View.Connection);
+    private void OptionsClick(object sender, RoutedEventArgs e) => Switch(View.Options);
+    private void HelpClick(object sender, RoutedEventArgs e) => Switch(View.Help);
+    private void CopyIp(object sender, RoutedEventArgs e)
+    {
+        if (addresses.Length == 0) { Footer.Text = "Подключите ПК к локальной сети."; return; }
+        try { Clipboard.SetText(address); Footer.Text = "IP-адрес скопирован"; }
+        catch (COMException) { Footer.Text = "Буфер обмена занят."; }
+    }
+
+    private async void ActionClick(object sender, RoutedEventArgs e)
+    {
+        if (link is { Controller: true }) await StartControl();
+        else Switch(View.Connection);
+    }
+
+    private void Switch(View next)
+    {
+        current = next;
+        var pages = new[] {HomeNav, ConnectNav, OptionsNav, HelpNav};
+        for (int i = 0; i < pages.Length; ++i) pages[i].Tag = (int)next == i ? "Current" : null;
+        PageTitle.Text = next switch
+        {
+            View.Connection => "Подключение", View.Options => "Управление",
+            View.Help => "Справка", _ => "Рабочее место"
+        };
+        bool home = next == View.Home;
+        bool connected = link != null;
+        bool active = connected && link!.Active;
+        Action.Visibility = Dashboard.Visibility = home ? Visibility.Visible : Visibility.Collapsed;
+        Page.Visibility = home ? Visibility.Collapsed : Visibility.Visible;
+        ActionText.Text = connected ? (controller ? "Управлять ПК" : "Открыть сеанс") :
+            connecting != null ? "К подключению" : "Подключить ПК";
+        ActionGlyph.Data = Geometry.Parse(connected || connecting != null ? "M2,8 H14 M9,3 L14,8 9,13" : "M8,2 V14 M2,8 H14");
+        AutomationProperties.SetName(Action, ActionText.Text);
+        AutomationProperties.SetName(OtherMonitor, ActionText.Text);
+        Ip.Text = address;
+        ShortcutText.Text = "F" + key;
+        bool receiving = connected && !controller;
+        ShortcutAction.Text = receiving ? "Отключить ПК" : "Переключить ПК";
+        ReturnKey.Text = receiving ? "Alt + F4" : "Esc";
+        ReturnAction.Text = receiving ? "Закрыть окно Axis KVM" : "Вернуть управление";
+        RightMonitor.Number = connected ? 2 : 0;
+        RightMonitor.InvalidateVisual();
+        Wire.Linked = connected;
+        Wire.InvalidateVisual();
+        ModeText.Text = connected ? (active ? "Удалённое управление" : "Соединение активно") :
+            connecting != null ? "Подключение" : "Локальный режим";
+        PeerName.Text = connected ? peerName : "Второй компьютер";
+        PeerInfo.Text = connected ? (controller ? "Управляемый ПК" : "Управляющий ПК") :
+            connecting != null ? "Ожидание" : "Не подключён";
+        Footer.Text = active ? (controller ? "Ввод на " : "Ввод от ") + peerName :
+            status.Length > 0 ? status : "Ввод на этом ПК";
+        SecureText.Text = connected ? $"Защищено  ·  {protocol}" : "Нет соединения";
+        selectedOption = null;
+        Body.Children.Clear();
+        Page.ScrollToTop();
+        if (next == View.Connection) RenderConnection();
+        if (next == View.Options) RenderOptions();
+        if (next == View.Help) RenderHelp();
+    }
+
+    private TextBlock Text(string text, string style = "Note") =>
+        new() { Text = text, Style = (Style)FindResource(style) };
+    private StackPanel Section(string title, string body)
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(Text(title, "Title"));
+        var note = Text(body);
+        note.Margin = new(0,8,0,0);
+        panel.Children.Add(note);
+        Body.Children.Add(new Border {Style = (Style)FindResource("Card"), Margin = new(0,0,0,15),
+            Padding = new(23,20,23,21), Child = panel});
+        return panel;
+    }
+
+    private static StackPanel Row(Panel panel)
+    {
+        var row = new StackPanel {Orientation = Orientation.Horizontal, Margin = new(0,17,0,0)};
+        panel.Children.Add(row);
+        return row;
+    }
+
+    private Button AddButton(Panel panel, string label, Action callback, bool primary = false)
+    {
+        var button = new Button {Content = label, Margin = new(0,0,12,0), MinHeight = 42,
+            Style = (Style)FindResource(primary ? "Primary" : typeof(Button))};
+        button.Click += (_,_) => callback();
+        panel.Children.Add(button);
+        return button;
+    }
+
+    private void RenderOptions()
+    {
+        var p = Section("Переключение управления",
+            "На управляющем ПК сочетание передаёт ввод и возвращает его обратно. На принимающем ПК оно разрывает соединение.");
+        var row = Row(p);
+        for (int i = 6; i <= 10; ++i)
+        {
+            int k = i;
+            var b = AddButton(row, "F" + k, () =>
+            {
+                int previous = key;
+                key = k;
+                RefreshKey();
+                if (!registered && link != null)
+                {
+                    key = previous;
+                    RefreshKey();
+                    Footer.Text = "Сочетание занято. Выберите другую клавишу.";
+                    return;
+                }
+                Switch(View.Options);
+                selectedOption?.Focus();
+                SaveOptions();
+            }, k == key);
+            if (k == key) selectedOption = b;
+            AutomationProperties.SetName(b, "Ctrl + Alt + F" + k + (k == key ? ", выбрано" : ""));
+        }
+        p.Children.Add(new TextBlock {Text = $"Ctrl + Alt + F{key}     ·     Esc всегда возвращает ввод из окна управления",
+            Margin = new(0,15,0,0), TextWrapping = TextWrapping.Wrap});
+        var mouse = Section("Скорость указателя", "Множитель движения мыши на втором ПК. Системные настройки Windows сохраняются.");
+        var line = Row(mouse);
+        var label = Text($"{speed:P0}", "Title");
+        label.Width = 77;
+        var slider = new Slider {Minimum=25, Maximum=200, Value=Math.Round(speed*100), Width=315, SmallChange=5, LargeChange=25,
+            IsSnapToTickEnabled=true, TickFrequency=5, VerticalAlignment=VerticalAlignment.Center, Margin = new(0,0,20,0)};
+        AutomationProperties.SetName(slider,"Скорость указателя в процентах");
+        slider.ValueChanged += (_,_) => { speed = slider.Value/100; label.Text = $"{speed:P0}"; SaveOptions(); };
+        line.Children.Add(label);
+        line.Children.Add(slider);
+        AddButton(line,"Сбросить", () => slider.Value = 100);
+        Section("Остановка сеанса", "При потере фокуса окно управления закрывается. Если второй ПК перестаёт отвечать, соединение автоматически завершается.");
+    }
+
+    private void RenderConnection()
+    {
+        if (link != null)
+        {
+            var box = Section(peerName + "   ·   " + protocol, controller ?
+                "Этот компьютер управляет вторым ПК. Ввод передаётся только из активного окна управления." :
+                $"Вы разрешили этому ПК управление. Для немедленного отключения нажмите Ctrl + Alt + F{key} или кнопку ниже.");
+            var buttons = Row(box);
+            if (controller) AddButton(buttons, "Управлять ПК", () => _ = StartControl(), true);
+            AddButton(buttons, "Отключить", () => Cancel("Соединение закрыто."));
+            return;
+        }
+        if (connecting != null)
+        {
+            if (code != null && approval != null)
+            {
+                var box = Section("Сверьте код на обоих экранах", controller ?
+                    "Подтвердите, что вы подключаетесь к нужному компьютеру. Все пять групп должны совпадать." :
+                    "После подтверждения второй компьютер сможет управлять вашей мышью и клавиатурой до отключения. Проверьте все пять групп.");
+                var display = Text(code, "Heading");
+                display.Margin = new(0,22,0,8);
+                display.Foreground = Paint.B("#F2C681");
+                box.Children.Add(display);
+                var buttons = Row(box);
+                AddButton(buttons,"Коды совпадают", () =>
+                {
+                    approval?.TrySetResult(true);
+                    code = null;
+                    status = "Ожидаем подтверждения на втором ПК…";
+                    Switch(View.Connection);
+                }, true);
+                AddButton(buttons,"Отклонить", () => approval?.TrySetResult(false));
+            }
+            else
+            {
+                var waiting = Section(status, controller || approval != null ? "Для завершения подключения нужны оба подтверждения." :
+                    $"На управляющем ПК введите адрес {address}. Ожидание подключения длится две минуты.");
+                var buttons = Row(waiting);
+                if (!controller && approval == null) AddButton(buttons,"Скопировать IP", () => CopyIp(this, new()));
+                AddButton(buttons,"Отменить", () => Cancel("Подключение отменено."));
+            }
+            return;
+        }
+        var connect = Section("Управлять вторым ПК", "Сначала включите приём на втором компьютере. Затем укажите его локальный IPv4-адрес.");
+        var row = Row(connect);
+        var field = new TextBox {Text = destination, MaxLength = 15, Width = 229, Margin = new(0,0,12,0), ToolTip = "Например, 192.168.1.21"};
+        AutomationProperties.SetName(field,"IP-адрес второго ПК");
+        field.TextChanged += (_,_) => destination = field.Text;
+        row.Children.Add(field);
+        void Dial()
+        {
+            string value = field.Text.Trim();
+            if (!IPAddress.TryParse(value, out var ip) || !Lan.Private(ip) || ip.ToString() != value || addresses.Contains(ip))
+            {
+                Footer.Text = "Введите IPv4-адрес другого ПК в локальной сети.";
+                field.Focus();
+                field.SelectAll();
+                return;
+            }
+            _ = Connect(ip, true);
+        }
+        AddButton(row, "Подключиться", Dial, true);
+        field.KeyDown += (_,e) => { if (e.Key == Key.Enter) { e.Handled = true; Dial(); } };
+        var client = Section("Принимать управление", "Выберите адрес этого ПК и включите приём. Подключение потребует вашего подтверждения.");
+        var second = Row(client);
+        var addr = Text(address, "Title");
+        addr.Width = 190;
+        second.Children.Add(addr);
+        AddButton(second,"Принимать управление", () => _ = Connect(addresses[selectedIp], false)).IsEnabled = addresses.Length != 0;
+        if (addresses.Length > 1) AddButton(second,"Другой IP", () => { selectedIp = (selectedIp + 1) % addresses.Length; Switch(View.Connection); });
+        var refresh = Row(client);
+        AddButton(refresh,"Обновить адреса", () =>
+        {
+            addresses = Lan.Addresses();
+            selectedIp = 0;
+            Switch(View.Connection);
+        });
+        if (addresses.Length != 0) AddButton(refresh,"Скопировать IP", () => CopyIp(this,new()));
+        var info = Text("После отключения разрешение сбрасывается. Новое соединение потребует повторной сверки кода.");
+        info.Margin = new(2,3,0,0);
+        Body.Children.Add(info);
+    }
+
+    private async Task Connect(IPAddress ip, bool initiating)
+    {
+        if (connecting != null || link != null) return;
+        controller = initiating;
+        using var attempt = new CancellationTokenSource();
+        connecting = attempt;
+        var ct = attempt.Token;
+        status = initiating ? "Подключение к " + ip + "…" : "Ожидание на " + ip;
+        Switch(View.Connection);
+        string result = "Соединение закрыто.";
+        try
+        {
+            attempt.CancelAfter(TimeSpan.FromSeconds(initiating ? 12 : 120));
+            using var socket = await Lan.Open(ip, initiating, ct);
+            attempt.CancelAfter(TimeSpan.FromSeconds(70));
+            var pair = await Task.Run(() => Pairing.Authenticate(socket, initiating, async fingerprint =>
+            {
+                var decision = await Dispatcher.InvokeAsync(() =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    code = fingerprint;
+                    approval = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    status = "Подтвердите подключение";
+                    Switch(View.Connection);
+                    return approval.Task;
+                });
+                return await decision;
+            }, ct), ct);
+            using var stream = pair.Stream;
+            ct.ThrowIfCancellationRequested();
+            attempt.CancelAfter(Timeout.InfiniteTimeSpan);
+            code = null;
+            approval = null;
+            status = "";
+            peerName = pair.Name;
+            protocol = stream.SslProtocol == SslProtocols.Tls13 ? "TLS 1.3" : "TLS 1.2";
+            using var session = new Link(initiating, new DesktopInput());
+            link = session;
+            session.Changed += on => Dispatcher.InvokeAsync(() =>
+            {
+                if (link != session || session.Active != on) return;
+                if (on && initiating) control?.Granted(peerName);
+                if (!initiating) ShowWarning(on);
+                Switch(current);
+            });
+            Switch(initiating ? View.Home : View.Connection);
+            RefreshKey();
+            await Task.Run(() => session.Run(stream, ct));
+        }
+        catch (Exception e)
+        {
+            result = e switch
+            {
+                PairingRejected => "Соединение отклонено.",
+                OperationCanceledException or TimeoutException => "Время ожидания истекло. Проверьте соединение.",
+                SocketException se when se.SocketErrorCode == SocketError.AddressAlreadyInUse => "Порт уже занят. Закройте второй экземпляр.",
+                SocketException => "Нет подключения. Проверьте IP-адрес и приём на втором ПК.",
+                AuthenticationException or System.Security.Cryptography.CryptographicException => "Не удалось установить защищённое соединение.",
+                InvalidDataException => "Несовместимая версия протокола.",
+                IOException or ObjectDisposedException => "Соединение прервано. Ввод на этом ПК.",
+                _ => "Сеанс остановлен. " + e.GetType().Name
+            };
+        }
+        finally
+        {
+            if (connecting == attempt) Cancel(result);
+        }
+    }
+
+    private void Cancel(string result)
+    {
+        var old = connecting;
+        connecting = null;
+        var session = link;
+        link = null;
+        approval?.TrySetCanceled();
+        approval = null;
+        code = null;
+        old?.Cancel();
+        session?.Dispose();
+        control?.Close();
+        ShowWarning(false);
+        status = result;
+        if (!exiting)
+        {
+            RefreshKey();
+            Switch(current);
+        }
+    }
+
+    private void ShowWarning(bool on)
+    {
+        Window? old = warning;
+        warning = null;
+        old?.Close();
+        if (!on) return;
+        var row = new StackPanel {Orientation = Orientation.Horizontal, Margin = new(12,6,0,6)};
+        row.Children.Add(new TextBlock {Text = "Ввод от " + peerName, Margin = new(0,0,12,0)});
+        AddButton(row, "Отключить", () => Cancel("Ввод остановлен."), true);
+        warning = new Window {Title = "Axis KVM", Content = row, ShowInTaskbar = false, WindowStyle = WindowStyle.None,
+            Background = Paint.B("#191C21"), Foreground = Brushes.White, FontFamily = FontFamily,
+            ResizeMode = ResizeMode.NoResize, Topmost = true, ShowActivated = false,
+            SizeToContent = SizeToContent.WidthAndHeight, Left = SystemParameters.WorkArea.Left + 8, Top = SystemParameters.WorkArea.Top + 8};
+        warning.Closed += (sender,_) =>
+        {
+            if (!ReferenceEquals(warning, sender)) return;
+            warning = null;
+            if (link?.Active == true && !controller) Cancel("Приём остановлен.");
+        };
+        warning.Show();
+    }
+
+    private async Task StartControl()
+    {
+        var session = link;
+        if (starting || session is not { Controller: true } || control != null) return;
+        starting = true;
+        try
+        {
+            for (int i = 0; i < 30 && DesktopInput.ModifiersHeld(); ++i) await Task.Delay(40);
+            if (link != session) return;
+            if (DesktopInput.ModifiersHeld()) { Footer.Text = "Отпустите клавиши и повторите переключение."; return; }
+            var capture = new ControlWindow(session,peerName,speed);
+            control = capture;
+            capture.Closed += (_,_) =>
+            {
+                control = null;
+                if (link == session) Footer.Text = "Ввод на этом ПК";
+            };
+            capture.Show();
+            if (capture.IsVisible) capture.Activate();
+            else Footer.Text = "Окно управления не получило фокус. Повторите попытку.";
+        }
+        finally { starting = false; }
+    }
+
+    internal void PreviewPage(int page)
+    {
+        if (page == 4)
+        {
+            code = "50C4  B750  7F86  A532  9A2C";
+            approval = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            connecting = new();
+            Switch(View.Connection);
+        }
+        else if (page == 5)
+        {
+            controller = true;
+            link = new Link(true, new DesktopInput());
+            peerName = "LAPTOP-B";
+            protocol = "TLS 1.3";
+            Switch(View.Home);
+        }
+        else Switch((View)page);
+    }
+
+    private void RenderHelp()
+    {
+        Section("1. Подготовьте второй ПК", "Запустите Axis KVM на обоих ПК в одной локальной сети. На втором ПК откройте «Подключение». Выберите «Принимать управление».");
+        Section("2. Подключитесь с этого ПК", "Введите IP-адрес второго ПК. Сверьте все пять групп кода на двух экранах. Подтвердите совпадение на обоих ПК.");
+        Section("3. Передайте ввод", $"Нажмите «Управлять ПК» или Ctrl + Alt + F{key}. Дождитесь надписи «Управление на…». Нажмите Esc для возврата. Приложение не передаёт изображение и звук.");
+        Section("Если соединения нет", $"Проверьте выбранный адрес и доступность TCP-порта {Lan.Port} в частной сети. Проверьте разрешение приложения в брандмауэре Windows. Для новой попытки запустите приём заново.");
+    }
+}

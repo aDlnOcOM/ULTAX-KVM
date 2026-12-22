@@ -1,0 +1,327 @@
+using System.Buffers.Binary;
+using System.IO;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Threading.Channels;
+
+namespace Axis;
+
+internal static class Lan
+{
+    internal const int Port = 24830;
+    internal static bool Private(IPAddress ip)
+    {
+        if (ip.AddressFamily != AddressFamily.InterNetwork) return false;
+        var b = ip.GetAddressBytes();
+        return b[0] == 10 || b[0] == 192 && b[1] == 168 ||
+            b[0] == 172 && b[1] is >= 16 and <= 31 || b[0] == 169 && b[1] == 254;
+    }
+
+    internal static IPAddress[] Addresses() => NetworkInterface.GetAllNetworkInterfaces()
+        .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+        .OrderByDescending(n => n.GetIPProperties().GatewayAddresses.Count != 0)
+        .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+        .Select(u => u.Address).Where(Private).Distinct().ToArray();
+
+    internal static async Task<TcpClient> Open(IPAddress ip, bool controller, CancellationToken ct)
+    {
+        if (!Private(ip)) throw new InvalidDataException("Укажите локальный IPv4-адрес.");
+        if (controller)
+        {
+            var socket = new TcpClient(AddressFamily.InterNetwork);
+            try { await socket.ConnectAsync(ip, Port, ct); return socket; }
+            catch { socket.Dispose(); throw; }
+        }
+        using var listener = new TcpListener(ip, Port);
+        listener.Start(1);
+        while (true)
+        {
+            var socket = await listener.AcceptTcpClientAsync(ct);
+            if (socket.Client.RemoteEndPoint is IPEndPoint address && Private(address.Address)) return socket;
+            socket.Dispose();
+        }
+    }
+}
+
+internal sealed class PairingRejected : Exception;
+
+internal static class Pairing
+{
+    private static readonly SslApplicationProtocol Protocol = new("axis-kvm/1");
+    private const SslProtocols Allowed = SslProtocols.Tls12 | SslProtocols.Tls13;
+    private static readonly UTF8Encoding HostEncoding = new(false, true);
+
+    private static X509Certificate2 Identity()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=AxisKVM", key, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        var now = DateTimeOffset.UtcNow;
+        using var cert = request.CreateSelfSigned(now.AddMinutes(-5), now.AddHours(24));
+        // Schannel needs a user key container. No trust store changes or saved pairings.
+        byte[] pfx = cert.Export(X509ContentType.Pfx);
+        try { return new X509Certificate2(pfx, (string?)null, X509KeyStorageFlags.UserKeySet); }
+        finally { CryptographicOperations.ZeroMemory(pfx); }
+    }
+
+    // New private certificates have no public CA. TLS proves possession. Both
+    // operators then verify the same ordered pair of certificates out of band.
+    private static bool Provisional(object sender, X509Certificate? certificate,
+        X509Chain? chain, SslPolicyErrors errors)
+    {
+        if (certificate is not X509Certificate2 cert || chain == null ||
+            errors.HasFlag(SslPolicyErrors.RemoteCertificateNotAvailable)) return false;
+        return cert.Subject == "CN=AxisKVM" && cert.Issuer == cert.Subject &&
+            cert.NotBefore <= DateTime.Now && cert.NotAfter >= DateTime.Now &&
+            chain.ChainStatus.All(x => x.Status is X509ChainStatusFlags.UntrustedRoot or X509ChainStatusFlags.NoError);
+    }
+
+    private static async Task AcceptPeer(SslStream stream, CancellationToken ct)
+    {
+        var reply = new byte[1];
+        await stream.ReadExactlyAsync(reply, ct);
+        if (reply[0] != 1) throw new PairingRejected();
+    }
+
+    internal static async Task<(SslStream Stream, string Name)> Authenticate(TcpClient socket, bool controller,
+        Func<string, Task<bool>> confirm, CancellationToken ct)
+    {
+        socket.NoDelay = true;
+        using var cert = Identity();
+        var stream = new SslStream(socket.GetStream(), false, Provisional);
+        try
+        {
+            if (controller)
+                await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = "AxisKVM", ClientCertificates = new() {cert},
+                    EnabledSslProtocols = Allowed, ApplicationProtocols = [Protocol],
+                    AllowRenegotiation = false, AllowTlsResume = false
+                }, ct);
+            else
+                await stream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = cert, ClientCertificateRequired = true,
+                    EnabledSslProtocols = Allowed, ApplicationProtocols = [Protocol],
+                    AllowRenegotiation = false, AllowTlsResume = false
+                }, ct);
+            if (!stream.IsMutuallyAuthenticated || stream.NegotiatedApplicationProtocol != Protocol ||
+                stream.RemoteCertificate == null) throw new AuthenticationException();
+
+            var peer = stream.RemoteCertificate.GetCertHash(HashAlgorithmName.SHA256);
+            var own = cert.GetCertHash(HashAlgorithmName.SHA256);
+            var both = controller ? own.Concat(peer) : peer.Concat(own);
+            var fingerprint = Convert.ToHexString(SHA256.HashData(both.ToArray()).AsSpan(0, 10));
+            string code = string.Join("  ", fingerprint.Chunk(4).Select(chars => new string(chars)));
+            Task<bool> local = confirm(code);
+            Task other = AcceptPeer(stream, ct);
+            if (await Task.WhenAny(local, other).WaitAsync(ct) == other) await other;
+            bool accepted = await local.WaitAsync(ct);
+            await stream.WriteAsync(new byte[] { accepted ? (byte)1 : (byte)0 }, ct);
+            if (!accepted) throw new PairingRejected();
+            await other;
+            byte[] name = new byte[64];
+            HostEncoding.GetEncoder().Convert(Environment.MachineName.AsSpan(), name.AsSpan(0, 63),
+                true, out _, out _, out _);
+            await stream.WriteAsync(name, ct);
+            await stream.ReadExactlyAsync(name, ct);
+            string host = HostEncoding.GetString(name).TrimEnd('\0');
+            if (host.Length is < 1 or > 63 || host.Any(c => char.IsControl(c) ||
+                char.GetUnicodeCategory(c) is System.Globalization.UnicodeCategory.Format
+                or System.Globalization.UnicodeCategory.LineSeparator
+                or System.Globalization.UnicodeCategory.ParagraphSeparator)) throw new InvalidDataException();
+            return (stream, host);
+        }
+        catch { stream.Dispose(); throw; }
+    }
+}
+
+internal enum Op { Ping = 1, Pong, Request, Grant, Release, Move = 10, Button, Wheel, Key }
+
+internal readonly record struct Frame(Op Kind, int Id, int X = 0, int Y = 0)
+{
+    internal const int Length = 16;
+    internal void Write(Span<byte> data)
+    {
+        BinaryPrimitives.WriteInt32BigEndian(data, (int)Kind);
+        BinaryPrimitives.WriteInt32BigEndian(data[4..], Id);
+        BinaryPrimitives.WriteInt32BigEndian(data[8..], X);
+        BinaryPrimitives.WriteInt32BigEndian(data[12..], Y);
+    }
+
+    internal static Frame Read(ReadOnlySpan<byte> data) =>
+        new((Op)BinaryPrimitives.ReadInt32BigEndian(data), BinaryPrimitives.ReadInt32BigEndian(data[4..]),
+            BinaryPrimitives.ReadInt32BigEndian(data[8..]), BinaryPrimitives.ReadInt32BigEndian(data[12..]));
+}
+
+internal interface IInput
+{
+    bool Apply(Frame frame);
+    void Release();
+}
+
+// TCP provides ordering within this authenticated connection. Each takeover
+// uses a fresh grant id. A delayed grant can never reactivate local capture.
+internal sealed class Link(bool controller, IInput input) : IDisposable
+{
+    private readonly Channel<Frame> output = Channel.CreateBounded<Frame>(new BoundedChannelOptions(512)
+        { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+    private readonly object gate = new();
+    private readonly CancellationTokenSource stop = new();
+    private int active, serial, pending, ping, pong;
+    private long responseAt, askedAt;
+    private bool closed;
+    internal event Action<bool>? Changed;
+    internal bool Active { get { lock (gate) return active != 0; } }
+    internal bool Controller => controller;
+
+    private void Queue(Frame item)
+    {
+        if (!output.Writer.TryWrite(item)) Dispose();
+    }
+
+    internal void Request()
+    {
+        lock (gate)
+        {
+            if (!controller || closed || active != 0 || pending != 0) return;
+            askedAt = Environment.TickCount64;
+            pending = ++serial;
+            Queue(new(Op.Request, pending));
+        }
+    }
+
+    internal void Send(Op kind, int x, int y)
+    {
+        lock (gate)
+            if (!closed && active != 0 && controller) Queue(new(kind, active, x, y));
+    }
+
+    internal void Return()
+    {
+        lock (gate)
+        {
+            if (closed || !controller || (active | pending) == 0) return;
+            int id = active | pending;
+            active = pending = 0;
+            Queue(new(Op.Release, id));
+            Changed?.Invoke(false);
+        }
+    }
+
+    internal void Receive(Frame packet)
+    {
+        lock (gate)
+        {
+            if (closed) return;
+            if (packet.Id <= 0) throw new InvalidDataException();
+            switch (packet.Kind)
+            {
+                case Op.Ping:
+                    Queue(new(Op.Pong, packet.Id));
+                    break;
+                case Op.Pong:
+                    if (packet.Id == ping && pong != ping)
+                    {
+                        pong = ping;
+                        responseAt = Environment.TickCount64;
+                    }
+                    break;
+                case Op.Request when !controller && active == 0 && packet.Id > serial:
+                    active = serial = packet.Id;
+                    Changed?.Invoke(true);
+                    Queue(new(Op.Grant, active));
+                    break;
+                case Op.Grant when controller:
+                    if (packet.Id != pending) return;
+                    active = pending;
+                    pending = 0;
+                    Changed?.Invoke(true);
+                    break;
+                case Op.Release when !controller && packet.Id == active:
+                    active = 0;
+                    input.Release();
+                    Changed?.Invoke(false);
+                    break;
+                case Op.Move or Op.Wheel or Op.Button or Op.Key when !controller && packet.Id == active:
+                    if (!input.Apply(packet)) throw new InvalidOperationException("Windows не приняла ввод.");
+                    break;
+                default: throw new InvalidDataException();
+            }
+        }
+    }
+
+    private async Task ReadLoop(Stream stream)
+    {
+        byte[] buffer = new byte[Frame.Length];
+        while (true)
+        {
+            await stream.ReadExactlyAsync(buffer, stop.Token);
+            Receive(Frame.Read(buffer));
+        }
+    }
+
+    private async Task WriteLoop(Stream stream)
+    {
+        byte[] buffer = new byte[Frame.Length * 32];
+        while (await output.Reader.WaitToReadAsync(stop.Token))
+        {
+            int n = 0;
+            while (n < buffer.Length && output.Reader.TryRead(out var packet))
+            {
+                packet.Write(buffer.AsSpan(n));
+                n += Frame.Length;
+            }
+            await stream.WriteAsync(buffer.AsMemory(0, n), stop.Token);
+        }
+    }
+
+    private async Task Watchdog()
+    {
+        using var clock = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
+        while (await clock.WaitForNextTickAsync(stop.Token))
+        {
+            lock (gate)
+            {
+                var now = Environment.TickCount64;
+                if (now - responseAt >= 1500 || pending != 0 && now - askedAt >= 1500)
+                    throw new TimeoutException();
+                if (ping == pong) Queue(new(Op.Ping, ++ping));
+            }
+        }
+    }
+
+    internal async Task Run(Stream stream, CancellationToken ct)
+    {
+        using var cancel = ct.Register(Dispose);
+        responseAt = Environment.TickCount64;
+        var workers = new[] {ReadLoop(stream), WriteLoop(stream), Watchdog()};
+        try { await await Task.WhenAny(workers); }
+        finally
+        {
+            Dispose();
+            stream.Dispose();
+            try { await Task.WhenAll(workers); }
+            catch (Exception) when (stop.IsCancellationRequested) { /* Primary error is returned above. */ }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            if (closed) return;
+            closed = true;
+            active = pending = 0;
+            if (!controller) input.Release();
+            output.Writer.TryComplete();
+            stop.Cancel();
+        }
+    }
+}

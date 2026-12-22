@@ -1,0 +1,130 @@
+using System.Windows;
+using System.IO;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Controls;
+using System.Windows.Automation;
+using System.Runtime.InteropServices;
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
+namespace Axis;
+public partial class App : Application
+{
+    private Mutex? single;
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+        if (e.Args.Contains("--self-test"))
+        {
+            try
+            {
+                ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                var window = new MainWindow();
+                var handle = new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
+                if (handle == 0) throw new InvalidOperationException("Missing native window handle.");
+                window.Close();
+                Console.WriteLine("PASS initialize and close the hidden main window");
+                Task.Run(SelfTest.Run).GetAwaiter().GetResult();
+                Shutdown(0);
+            }
+            catch (Exception error) { Console.Error.WriteLine(error); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--preview"))
+        {
+            try { Render(); Shutdown(0); }
+            catch (Exception error) { Console.Error.WriteLine(error); Shutdown(1); }
+            return;
+        }
+        single = new Mutex(true, @"Local\AxisKVM_0", out var created);
+        if (!created)
+        {
+            MessageBox.Show("Axis KVM уже запущен.", "Axis KVM");
+            Shutdown();
+            return;
+        }
+        ShutdownMode = ShutdownMode.OnMainWindowClose;
+        MainWindow = new MainWindow();
+        MainWindow.Show();
+    }
+
+    private static void Render()
+    {
+        Directory.CreateDirectory("out");
+        double minimum = double.PositiveInfinity;
+        for (int i = 0; i < 12; ++i)
+        {
+            var window = new MainWindow(true);
+            var content = (FrameworkElement)window.Content;
+            window.PreviewPage(i % 6);
+            var size = i >= 6 ? new Size(952, 628) : new Size(1120,744);
+            content.Measure(size);
+            content.Arrange(new Rect(size));
+            content.UpdateLayout();
+            int count = CheckVisuals(content, Colors.Black, ref minimum);
+            if (count < 7) throw new InvalidOperationException("Missing navigation buttons.");
+            if (i == 0)
+            {
+                var typeface = new Typeface(window.FontFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+                if (!typeface.TryGetGlyphTypeface(out var face) || !face.CharacterToGlyphMap.ContainsKey('Я') ||
+                    !face.FontUri.ToString().Contains("Inter-", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Inter resource missing: " + face?.FontUri);
+                Console.WriteLine("PASS embedded Inter + Cyrillic: " + face.FontUri);
+            }
+            var bitmap = new RenderTargetBitmap((int)size.Width, (int)size.Height, 96,96, PixelFormats.Pbgra32);
+            bitmap.Render(content);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var file = File.Create($"out/window-{i}.png");
+            encoder.Save(file);
+        }
+        Console.WriteLine($"PASS text on opaque backgrounds: minimum contrast {minimum:F2}:1.");
+        Console.WriteLine("PASS 12 layout checks (two sizes, six states).");
+    }
+
+    private static double Luminance(Color color)
+    {
+        static double Linear(byte channel)
+        {
+            double s = channel / 255.0;
+            return s <= 0.04045 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * Linear(color.R) + 0.7152 * Linear(color.G) + 0.0722 * Linear(color.B);
+    }
+
+    private static int CheckVisuals(DependencyObject root, Color background, ref double minimum)
+    {
+        if (root is UIElement e && (e.Visibility != Visibility.Visible || !e.IsEnabled)) return 0;
+        var brush = root switch
+        {
+            Border border => border.Background, Panel panel => panel.Background,
+            Control control => control.Background, TextBlock text => text.Background, _ => null
+        };
+        if (brush is SolidColorBrush { Color.A: 255 } solid) background = solid.Color;
+        if (root is TextBlock { Foreground: SolidColorBrush ink } label && !string.IsNullOrEmpty(label.Text))
+        {
+            double a = Luminance(ink.Color), bkg = Luminance(background);
+            double contrast = (Math.Max(a, bkg) + .05) / (Math.Min(a, bkg) + .05);
+            if (contrast < 4.5) throw new InvalidOperationException($"Low contrast {contrast:F2}: {label.Text}");
+            minimum = Math.Min(minimum, contrast);
+        }
+        int count = 0;
+        if (root is Button button && button.IsEnabled)
+        {
+            if (!button.Focusable || !button.IsTabStop || button.ActualWidth < 20 || button.ActualHeight < 20 ||
+                (string.IsNullOrWhiteSpace(AutomationProperties.GetName(button)) && button.Content is not string))
+                throw new InvalidOperationException("Invalid button " + button.Name);
+            ++count;
+        }
+        if (root is MonitorArt monitor && (monitor.ActualWidth < 90 || monitor.ActualHeight < 75))
+            throw new InvalidOperationException("Missing display diagram");
+        if (root is Border b)
+        {
+            var corner = b.CornerRadius;
+            if (corner.TopLeft > 5 || corner.TopRight > 5 || corner.BottomLeft > 5 || corner.BottomRight > 5)
+                throw new InvalidOperationException("Invalid corner radius");
+        }
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); ++i)
+            count += CheckVisuals(VisualTreeHelper.GetChild(root, i), background, ref minimum);
+        return count;
+    }
+}
