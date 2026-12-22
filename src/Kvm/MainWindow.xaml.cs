@@ -130,7 +130,7 @@ public partial class MainWindow : Window
         {
             handled = true;
             if (link?.Video.Busy == true) StopVideo();
-            else if (displayLease != null) ToggleAdapter();
+            else if (DisplayPending) CancelDisplay();
             else if (!controller) Cancel("Соединение закрыто на этом ПК.");
             else if (control != null) control.Close();
             else _ = StartControl();
@@ -199,7 +199,7 @@ public partial class MainWindow : Window
         SecondMod.Text = modifiers == 3 ? "Alt" : "Shift";
         bool receiving = connected && !controller;
         UpdateDiagram(receiving);
-        ShortcutAction.Text = presenting ? "Остановить показ" : displayLease != null ? "Отключить экран" :
+        ShortcutAction.Text = presenting ? "Остановить показ" : DisplayPending ? "Отключить экран" :
             receiving ? "Отключить ПК" : "Переключить ПК";
         ReturnKey.Text = presenting ? (receiving ? "F11" : "Tab") : receiving ? "Alt + F4" : "Esc";
         ReturnAction.Text = presenting ? (receiving ? "Полный экран в просмотре" : "Следующий элемент") :
@@ -525,7 +525,7 @@ public partial class MainWindow : Window
     {
         var session = link;
         if (starting || session is not { Controller: true } || session.Video.Busy || control != null) return;
-        if (displayLease != null)
+        if (DisplayPending)
         {
             videoNotice = "Сначала отключите виртуальный экран или начните показ.";
             Switch(View.Video);

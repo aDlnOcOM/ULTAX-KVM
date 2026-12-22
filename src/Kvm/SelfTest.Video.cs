@@ -15,6 +15,29 @@ internal static partial class SelfTest
             VideoDevice.UltaxHasAdapter() is 0 or 1 && VideoDevice.UltaxCapture(0, "", 0, 0) == 0 &&
             VideoDevice.UltaxReadCapture(0, [], 0) < 0, "display inventory and missing monitor rejected without capture");
         var portrait = new Display(1, 1440, 2560, 0, "DISPLAY1", "", "a");
+        var desktop = portrait with { Flags = 1 };
+        var target = new Display(2, 1920, 1080, 10, "DISPLAY2", "ULTAX", "b");
+        var plan = new VirtualDisplay([desktop]);
+        Verify(plan.Available && !new VirtualDisplay([desktop, target]).Available &&
+            !new VirtualDisplay([desktop with { Path = "" }]).Available, "virtual attach requires a known initial layout");
+        Verify(plan.Observe([desktop]) == null && plan.Observe([desktop, target with { Flags = 2 }]) == null &&
+            plan.Observe([desktop, target with { Flags = 14 }]) == null &&
+            plan.Observe([desktop, target with { Path = "a" }]) == null &&
+            plan.Observe([desktop with { Flags = 0 }, target with { Flags = 11 }]) == null,
+            "duplicate, foreign, missing and reassigned displays never become a source");
+        Verify(plan.Observe([desktop, target]) == null && plan.Observe([desktop]) == null &&
+            plan.Observe([target, desktop]) == null && plan.Observe([desktop, target]) == target,
+            "stable ULTAX endpoint selected across reordered snapshots");
+        using (var canceled = new CancellationTokenSource())
+        {
+            canceled.Cancel();
+            try
+            {
+                await plan.WaitForTarget(() => throw new InvalidOperationException(), canceled.Token);
+                throw new InvalidOperationException("Virtual monitor request was not canceled");
+            }
+            catch (OperationCanceledException) { Verify(true, "canceled display request never polls or starts video"); }
+        }
         Verify(portrait.Fit(1080) == (1080, 1920) && portrait.Fit(720) == (720, 1280) &&
             (portrait with { Flags = 4 }).Available == false && !(portrait with { Path = "" }).Available &&
             Display.Pattern.Fit(1080) == (1280, 720), "portrait scaling, no upscale, ambiguous outputs blocked");
@@ -103,7 +126,8 @@ internal static partial class SelfTest
         await Task.WhenAll(server, client);
         using var sender = client.Result;
         using var viewer = server.Result;
-        Verify(sender.IsMutuallyAuthenticated && viewer.IsMutuallyAuthenticated, "independent pinned video TLS");
+        Verify(sender.IsMutuallyAuthenticated && viewer.IsMutuallyAuthenticated &&
+            Pairing.CanNegotiate(sender) && Pairing.CanNegotiate(viewer), "independent pinned video TLS with format negotiation");
         var sending = a.VideoToken(route);
         var receiving = b.VideoToken(route);
         int frames = 0, acknowledged = 0;
@@ -118,7 +142,9 @@ internal static partial class SelfTest
                 await allow.Task.WaitAsync(ct);
             }
         }, receiving);
-        var write = VideoStream.Send(sender, Display.Pattern, route, () => Interlocked.Increment(ref acknowledged), sending);
+        VideoMode mode = VideoMode.Jpeg;
+        var write = VideoStream.Send(sender, Display.Pattern, route, () => Interlocked.Increment(ref acknowledged),
+            sending, report: sample => mode = sample.Mode);
         var progress = await Task.WhenAny(first.Task, write, read).WaitAsync(ct);
         await progress;
         Verify(frames == 1 && acknowledged == 0, "no first-frame confirmation until viewer accepts image");
@@ -134,7 +160,8 @@ internal static partial class SelfTest
         b.Acknowledge(copy, true);
         allow.SetResult();
         await Until(() => Volatile.Read(ref frames) >= 3, ct);
-        Verify(acknowledged == 1 && a.Audio.Live && b.Audio.Live, "moving test signal and audio coexist, one startup acknowledgement");
+        Verify(acknowledged == 1 && a.Audio.Live && b.Audio.Live,
+            $"moving test signal ({mode}) and audio coexist, one startup acknowledgement");
         b.StopVideo(route.Id);
         await Until(() => sending.IsCancellationRequested && receiving.IsCancellationRequested, ct);
         try { await Task.WhenAll(write, read).WaitAsync(ct); }

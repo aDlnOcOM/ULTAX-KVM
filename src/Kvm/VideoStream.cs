@@ -127,15 +127,19 @@ internal static class VideoStream
         return frame;
     }
 
-    internal static Task Send(Stream stream, Display display, VideoRoute route, Action ready, CancellationToken ct) =>
-        Task.Factory.StartNew(() => CaptureLoop(stream, display, route, ready, ct), ct,
+    internal static Task Send(Stream stream, Display display, VideoRoute route, Action ready, CancellationToken ct,
+        int mbps = 8, Action<VideoSample>? report = null) =>
+        Task.Factory.StartNew(() => CaptureLoop(stream, display, route, ready, ct, mbps, report), ct,
             TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-    private static void CaptureLoop(Stream stream, Display display, VideoRoute route, Action ready, CancellationToken ct)
+    private static void CaptureLoop(Stream stream, Display display, VideoRoute route, Action ready, CancellationToken ct,
+        int mbps, Action<VideoSample>? report)
     {
         if (!display.Available || !route.Valid || !route.Accepted) throw new InvalidOperationException();
+        using var format = new VideoNegotiation();
+        format.Sender(stream, route, mbps, ct);
         var pixels = new byte[display.Width * display.Height * 4];
-        var source = new WriteableBitmap(display.Width, display.Height, 96, 96, PixelFormats.Bgr32, null);
+        var source = format.Codec == null ? new WriteableBitmap(display.Width, display.Height, 96, 96, PixelFormats.Bgr32, null) : null;
         var rect = new Int32Rect(0, 0, display.Width, display.Height);
         ct.ThrowIfCancellationRequested();
         nint capture = display.Test ? 0 :
@@ -151,6 +155,7 @@ internal static class VideoStream
             while (!ct.IsCancellationRequested)
             {
                 long start = timer.ElapsedMilliseconds;
+                long timestamp = Stopwatch.GetTimestamp();
                 int result = 1;
                 if (display.Test) DrawPattern(pixels, display.Width, display.Height, sequence);
                 else result = VideoDevice.UltaxReadCapture(capture, pixels, pixels.Length);
@@ -158,18 +163,21 @@ internal static class VideoStream
                     throw new VideoFailure("Экран недоступен. Обновите список экранов.");
                 if (result > 0 || started && start - lastSent >= 1000)
                 {
-                    byte[] data = [];
-                    if (result > 0)
+                    ReadOnlyMemory<byte> data = default;
+                    if (result > 0 && format.Codec != null)
+                        data = format.Codec.Encode(pixels, display.Width, display.Height);
+                    else if (result > 0)
                     {
-                        source.WritePixels(rect, pixels, display.Width * 4, 0);
+                        source!.WritePixels(rect, pixels, display.Width * 4, 0);
                         data = Encode(source, route);
                     }
                     // Do not queue older desktop frames behind a slow viewer.
                     SendFrame(stream, route.Id, ++sequence, data, ct).GetAwaiter().GetResult();
                     lastSent = timer.ElapsedMilliseconds;
+                    report?.Invoke(new(format.Mode, sequence, data.Length, Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds));
                     if (!started) { started = true; ready(); }
                 }
-                int remaining = (int)Math.Max(0, 67 - (timer.ElapsedMilliseconds - start));
+                int remaining = (int)Math.Ceiling(1000.0 / format.FrameRate - Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds);
                 if (remaining > 0 && ct.WaitHandle.WaitOne(remaining)) break;
             }
         }
@@ -180,7 +188,7 @@ internal static class VideoStream
         }
     }
 
-    internal static async Task SendFrame(Stream stream, int id, int sequence, byte[] data, CancellationToken ct)
+    internal static async Task SendFrame(Stream stream, int id, int sequence, ReadOnlyMemory<byte> data, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(5000);
@@ -193,28 +201,38 @@ internal static class VideoStream
         if (Frame.Read(header) != new Frame(Op.VideoAck, id, sequence)) throw new InvalidDataException();
     }
 
-    internal static async Task Receive(Stream stream, VideoRoute route, Func<BitmapSource, Task> show, CancellationToken ct)
+    internal static Task Receive(Stream stream, VideoRoute route, Func<BitmapSource, Task> show, CancellationToken ct,
+        Action<VideoMode>? selected = null, bool allowH264 = true) =>
+        Task.Factory.StartNew(() => ReceiveLoop(stream, route, show, ct, selected, allowH264), ct,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private static void ReceiveLoop(Stream stream, VideoRoute route, Func<BitmapSource, Task> show, CancellationToken ct,
+        Action<VideoMode>? selected, bool allowH264)
     {
         if (!route.Valid || !route.Accepted) throw new InvalidOperationException();
+        using var format = new VideoNegotiation();
+        format.Receiver(stream, route, ct, allowH264);
+        selected?.Invoke(format.Mode);
         var header = new byte[Frame.Length];
         for (int sequence = 1; ; sequence++)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(sequence == 1 ? 10000 : 6500);
             var token = deadline.Token;
-            await stream.ReadExactlyAsync(header, token);
+            stream.ReadExactlyAsync(header, token).AsTask().GetAwaiter().GetResult();
             var message = Frame.Read(header);
             if (message.Kind != Op.VideoFrame || message.Id != route.Id || message.X != sequence ||
                 message.Y is < 0 or > MaxBytes || sequence == 1 && message.Y == 0) throw new InvalidDataException();
             if (message.Y > 0)
             {
                 var data = new byte[message.Y];
-                await stream.ReadExactlyAsync(data, token);
-                await show(Decode(data, route)).WaitAsync(token);
+                stream.ReadExactlyAsync(data, token).AsTask().GetAwaiter().GetResult();
+                var image = format.Codec == null ? Decode(data, route) : format.Codec.Decode(data, false);
+                show(image).WaitAsync(token).GetAwaiter().GetResult();
             }
             token.ThrowIfCancellationRequested();
             new Frame(Op.VideoAck, route.Id, sequence).Write(header);
-            await stream.WriteAsync(header, token);
+            stream.WriteAsync(header, token).AsTask().GetAwaiter().GetResult();
         }
     }
 }

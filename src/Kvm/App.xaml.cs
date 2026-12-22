@@ -26,6 +26,12 @@ public partial class App : Application
             catch (Exception error) { Console.Error.WriteLine(error.Message); Shutdown(1); }
             return;
         }
+        if (e.Args.Contains("--video-benchmark"))
+        {
+            try { Task.Run(SelfTest.Benchmark).GetAwaiter().GetResult(); Shutdown(0); }
+            catch (Exception error) { Console.Error.WriteLine(error); Shutdown(1); }
+            return;
+        }
         if (e.Args.Contains("--self-test"))
         {
             try
@@ -76,7 +82,7 @@ public partial class App : Application
         }
         Console.WriteLine("PASS control window layouts (manual and edge).");
         double minimum = double.PositiveInfinity;
-        const int states = 22;
+        const int states = 25;
         for (int i = 0; i < states * 2; ++i)
         {
             var window = new MainWindow(true);

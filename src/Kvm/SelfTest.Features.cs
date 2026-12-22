@@ -13,7 +13,11 @@ internal static partial class SelfTest
         var next = Guid.NewGuid();
         var config = new Profiles { Defaults = old };
         config.Remember(first, "DEVICE", "192.168.0.5");
-        var specific = new Settings(9, 80, Edge.Top, 50, 16, 25, 75, 6, "game.exe, studio.exe", 45);
+        var specific = new Settings(9, 80, Edge.Top, 50, 16, 25, 75, 6, "game.exe, studio.exe", 45, 720, 4);
+        Verify(System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"Volume\":45}") is
+            { Valid: true, VideoMbps: 8, Resolution: 1080 }, "0.0.5 profiles inherit video defaults");
+        Verify(!(specific with { Resolution = 0 }).Valid && !(specific with { VideoMbps = 500 }).Valid,
+            "reject out-of-range profile video settings");
         Verify(System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"Key\":8}")?.Volume == 70,
             "v0.0.3 profile has safe initial playback level");
         config.Devices[first] = config.Devices[first] with { Options = specific, Label = "Ноутбук" };

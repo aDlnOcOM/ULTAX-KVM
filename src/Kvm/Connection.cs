@@ -164,7 +164,7 @@ internal enum Op
     Ping = 1, Pong, Request, Grant, Release, ReturnEdge, Decline, Move = 10, Button, Wheel, Key,
     ClipMode = 20, ClipOffer, ClipPull, ClipData, ClipAck, ClipAbort,
     AudioChoice = 30,
-    VideoOffer = 40, VideoAccept, VideoStop, VideoFrame, VideoAck
+    VideoOffer = 40, VideoAccept, VideoStop, VideoFrame, VideoAck, VideoFormat
 }
 
 internal readonly record struct Frame(Op Kind, int Id, int X = 0, int Y = 0)

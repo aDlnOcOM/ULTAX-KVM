@@ -24,6 +24,14 @@ if ($LASTEXITCODE) { throw 'Native build failed.' }
 if ($LASTEXITCODE) { throw 'Audio build failed.' }
 & $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /external:anglebrackets /external:W0 /EHsc /O2 /MT /LD /guard:cf /Foout\video.obj .\src\native\video.cpp windowsapp.lib d3d11.lib dxgi.lib user32.lib ole32.lib cfgmgr32.lib /link /DYNAMICBASE /NXCOMPAT /IMPLIB:out\UltaxVideo.lib "/OUT:$output\UltaxVideo.dll"
 if ($LASTEXITCODE) { throw 'Video build failed.' }
+& $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /external:anglebrackets /external:W0 /EHsc /O2 /MT /LD /guard:cf /Foout\h264.obj .\src\native\h264.cpp ole32.lib oleaut32.lib mfplat.lib mfuuid.lib wmcodecdspuuid.lib strmiids.lib /link /DYNAMICBASE /NXCOMPAT /IMPLIB:out\UltaxCodec.lib "/OUT:$output\UltaxCodec.dll"
+if ($LASTEXITCODE) { throw 'Codec build failed.' }
+if ($Test -or $VideoTest) {
+    & $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /EHsc /O2 /MT /Foout\color_test.obj .\tests\color_test.cpp /Feout\color_test.exe
+    if ($LASTEXITCODE) { throw 'Color test build failed.' }
+    & .\out\color_test.exe
+    if ($LASTEXITCODE) { throw 'Color conversion mismatch.' }
+}
 if ($VideoTest) {
     & $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /external:anglebrackets /external:W0 /EHsc /O2 /MT /Foout\capture_test.obj .\tests\capture_test.cpp windowsapp.lib d3d11.lib dxgi.lib user32.lib ole32.lib gdi32.lib /Feout\capture_test.exe
     if ($LASTEXITCODE) { throw 'Capture test build failed.' }
@@ -49,4 +57,4 @@ if ($Preview) {
 Copy-Item -LiteralPath '.\README.md', '.\LICENSE' -Destination $output -Force
 New-Item -ItemType Directory -Path "$output\docs" -Force | Out-Null
 Copy-Item -LiteralPath '.\docs\virtual-display.md' -Destination "$output\docs" -Force
-Compress-Archive -Path $output -DestinationPath '.\dist\ULTAXKVM-0.0.5-win-x64.zip' -Force
+Compress-Archive -Path $output -DestinationPath '.\dist\ULTAXKVM-0.0.6-win-x64.zip' -Force

@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net;
 using System.Net.Security;
 
@@ -105,12 +106,16 @@ internal sealed partial class Link
 internal static partial class Pairing
 {
     private static readonly SslApplicationProtocol VideoProtocol = new("ultax-video/1");
+    private static readonly SslApplicationProtocol AdaptiveVideo = new("ultax-video/2");
+    internal static bool CanNegotiate(Stream stream) =>
+        stream is SslStream tls && tls.NegotiatedApplicationProtocol == AdaptiveVideo;
     internal const int VideoPort = 24832;
 
     internal static Task<SslStream> OpenVideo(PairedConnection pair, bool controller, VideoRoute route,
-        IPAddress local, IPAddress peer, CancellationToken ct, int port = VideoPort)
+        IPAddress local, IPAddress peer, CancellationToken ct, int port = VideoPort, bool legacy = false)
     {
         if (!pair.SupportsVideo || !route.Valid || !route.Accepted) throw new InvalidOperationException();
-        return OpenMedia(pair, controller, local, peer, ct, port, VideoProtocol, route.Hello, f => f == route.Hello);
+        return OpenMedia(pair, controller, local, peer, ct, port, legacy ? VideoProtocol : AdaptiveVideo,
+            route.Hello, f => f == route.Hello, legacy ? null : VideoProtocol);
     }
 }

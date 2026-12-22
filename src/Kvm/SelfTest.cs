@@ -116,7 +116,7 @@ internal static partial class SelfTest
         Verify(!source.Active && !sink.Down, "100 TLS edge round trips on four sides, simulated input");
     }
 
-    private static async Task Session(bool approve, int version = 5)
+    private static async Task Session(bool approve, int version = 5, bool benchmark = false)
     {
         bool silent = version == 3;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -150,6 +150,13 @@ internal static partial class SelfTest
         using var incoming = right.Result.Stream;
         Verify(outgoing.SslProtocol is SslProtocols.Tls13 or SslProtocols.Tls12 &&
             incoming.IsMutuallyAuthenticated, "mutual " + outgoing.SslProtocol);
+        if (benchmark)
+        {
+            foreach (int width in new[] { 1280, 1920 })
+                foreach (int rate in new[] { 0, 8 })
+                    await MeasureVideo(leftPair, rightPair, width, rate, ct);
+            return;
+        }
         var sink = new FakeInput();
         using var source = new Link(true, new FakeInput(), () => 41);
         using var target = new Link(false, sink, () => 42);
@@ -184,6 +191,8 @@ internal static partial class SelfTest
         Verify(!sink.Down, "release on return");
         await CheckRoundTrips(source, target, sink, ct);
         await CheckAudioNetwork(source, target, leftPair, rightPair, ct);
+        await MeasureVideo(leftPair, rightPair, 1280, 8, ct, legacy: true);
+        await MeasureVideo(leftPair, rightPair, 1280, 8, ct, noDecoder: true);
         source.Request();
         await Until(() => source.Active, ct);
         source.Send(Op.Button, 1, 1);
@@ -201,6 +210,7 @@ internal static partial class SelfTest
         CheckProfiles();
         CheckAudio();
         await CheckVideo();
+        CheckCodecs();
         CheckClipboardConflicts();
         CheckEdges();
         Verify(DesktopInput.UltaxValidate(Op.Key, 30, 1) == 1 &&

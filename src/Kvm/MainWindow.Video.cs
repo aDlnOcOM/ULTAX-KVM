@@ -1,4 +1,5 @@
 using System.IO;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -18,16 +19,21 @@ public partial class MainWindow
     private Display[] screens = [];
     private Display? chosenScreen;
     private SafeFileHandle? displayLease;
-    private int resolution = 1080;
+    private CancellationTokenSource? addingDisplay;
+    private bool DisplayPending => displayLease != null || addingDisplay != null;
+    private int resolution = 1080, videoMbps = 8;
     private bool videoSupported, adapterPresent, videoReady;
     private string videoNotice = "";
     private VideoRoute currentVideo;
     private Window? presentingBar, viewer;
     private Image? picture;
+    private VideoMode? selectedVideo;
+    private string[] metricValues = ["—", "—", "—"];
+    private TextBlock[] metricLabels = [];
 
     private void VideoClick(object sender, RoutedEventArgs e)
     {
-        if (link?.Video.Busy != true) LoadScreens();
+        if (link?.Video.Busy != true && addingDisplay == null) LoadScreens();
         Switch(View.Video);
     }
 
@@ -50,6 +56,7 @@ public partial class MainWindow
 
     private void VideoDisplaysChanged()
     {
+        if (addingDisplay != null) return;
         if (link?.Video.Busy == true)
         {
             videoNotice = "Набор экранов изменился. Выберите экран и начните показ заново.";
@@ -59,33 +66,84 @@ public partial class MainWindow
         if (current == View.Video) { LoadScreens(); Switch(View.Video); }
     }
 
-    private void ToggleAdapter()
+    private void ReleaseDisplay()
     {
-        if (link is not { Controller: true, Active: false } || link.Video.Busy || control != null || starting) return;
-        if (displayLease != null)
-        {
-            displayLease.Dispose();
-            displayLease = null;
-            videoNotice = "Запрошено отключение виртуального экрана.";
-        }
-        else
-        {
-            var handle = VideoDevice.UltaxAttach();
-            if (handle.IsInvalid)
-            {
-                handle.Dispose();
-                videoNotice = "Драйвер недоступен или экран уже занят.";
-            }
-            else
-            {
-                displayLease = handle;
-                videoNotice = "В Windows выберите «Расширить эти экраны». Затем выберите новый экран в списке.";
-            }
-        }
+        addingDisplay?.Cancel();
+        addingDisplay = null;
+        displayLease?.Dispose();
+        displayLease = null;
         chosenScreen = null;
+    }
+
+    private void CancelDisplay()
+    {
+        ReleaseDisplay();
+        videoNotice = "Подключение виртуального экрана отменено.";
+        RefreshEdgeTimer();
         LoadScreens();
+        Switch(View.Video);
+    }
+
+    private async Task AddDisplay(bool show)
+    {
+        var session = link;
+        if (session is not { Controller: true, Active: false } || session.Video.Busy || !videoSupported ||
+            control != null || starting || DisplayPending) return;
+        LoadScreens();
+        var plan = new VirtualDisplay(screens);
+        if (!adapterPresent || !plan.Available)
+        {
+            videoNotice = "Проверьте драйвер ULTAX и отключите дублирование экранов в Windows.";
+            Switch(View.Video);
+            return;
+        }
+        using var operation = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        addingDisplay = operation;
+        chosenScreen = null;
         RefreshEdgeTimer();
         Switch(View.Video);
+        SafeFileHandle? handle = null;
+        try
+        {
+            handle = await VirtualDisplay.Attach(operation.Token);
+            operation.Token.ThrowIfCancellationRequested();
+            if (handle.IsInvalid) throw new VideoFailure("Драйвер недоступен или экран уже занят.");
+            var target = await plan.WaitForTarget(VideoDevice.List, operation.Token);
+            operation.Token.ThrowIfCancellationRequested();
+            if (addingDisplay != operation || link != session) return;
+            LoadScreens();
+            if (plan.Observe(screens) != target || session.Video.Busy || session.Active)
+                throw new VideoFailure("Расположение экранов изменилось. Повторите подключение.");
+            chosenScreen = target;
+            if (show)
+            {
+                var size = target.Fit(resolution);
+                if (!session.OfferVideo(size.Width, size.Height))
+                    throw new VideoFailure("Не удалось запросить показ. Верните управление на этот ПК.");
+            }
+            displayLease = handle;
+            handle = null;
+            videoNotice = show ? "" : "Виртуальный экран готов. Выберите «Начать показ».";
+        }
+        catch (Exception error) when (error is VideoFailure or OperationCanceledException or IOException
+            or DllNotFoundException or EntryPointNotFoundException)
+        {
+            if (addingDisplay != operation) return;
+            videoNotice = error is VideoFailure ? error.Message :
+                "Виртуальный экран недоступен. Проверьте режим расширения в Windows и повторите попытку.";
+            chosenScreen = null;
+        }
+        finally
+        {
+            handle?.Dispose();
+            if (addingDisplay == operation)
+            {
+                addingDisplay = null;
+                RefreshEdgeTimer();
+                if (displayLease == null) LoadScreens();
+                if (current is View.Video or View.Home or View.Connection) Switch(current);
+            }
+        }
     }
 
     private void ConnectVideo(Link session, PairedConnection pair, IPAddress local, IPAddress peer)
@@ -106,9 +164,7 @@ public partial class MainWindow
                 if (videoNotice.Length == 0) videoNotice = "Показ завершён или запрос отменён. Управление доступно.";
                 if (displayLease != null)
                 {
-                    displayLease.Dispose();
-                    displayLease = null;
-                    chosenScreen = null;
+                    ReleaseDisplay();
                     LoadScreens();
                 }
             }
@@ -144,6 +200,39 @@ public partial class MainWindow
         VideoRoute route, Display? display)
     {
         var ct = session.VideoToken(route);
+        int targetRate = videoMbps;
+        void Mode(VideoMode mode) => Dispatcher.InvokeAsync(() =>
+        {
+            if (session == link && currentVideo == route && !ct.IsCancellationRequested) selectedVideo = mode;
+        });
+        var interval = new Stopwatch();
+        int frames = 0;
+        long bytes = 0;
+        double totalMs = 0;
+        void Report(VideoSample sample)
+        {
+            if (!interval.IsRunning) { Mode(sample.Mode); interval.Start(); return; }
+            if (sample.Bytes > 0)
+            {
+                frames++;
+                bytes += sample.Bytes;
+                totalMs += sample.Milliseconds;
+            }
+            double seconds = interval.Elapsed.TotalSeconds;
+            if (seconds < 1) return;
+            string[] values = [$"{frames / seconds:F1}", $"{bytes * 8 / seconds / 1e6:F2}",
+                frames > 0 ? $"{totalMs / frames:F1}" : "—"];
+            frames = 0;
+            bytes = 0;
+            totalMs = 0;
+            interval.Restart();
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (session != link || currentVideo != route || ct.IsCancellationRequested) return;
+                metricValues = values;
+                for (int i = 0; i < metricLabels.Length; ++i) metricLabels[i].Text = values[i];
+            });
+        }
         void Ready()
         {
             if (ct.IsCancellationRequested || link != session || currentVideo != route) return;
@@ -169,8 +258,8 @@ public partial class MainWindow
             {
                 using var stream = await Pairing.OpenVideo(pair, session.Controller, route, local, peer, ct);
                 if (session.Controller && display != null)
-                    await VideoStream.Send(stream, display, route, () => Dispatcher.InvokeAsync(Ready), ct);
-                else if (!session.Controller) await VideoStream.Receive(stream, route, Present, ct);
+                    await VideoStream.Send(stream, display, route, () => Dispatcher.InvokeAsync(Ready), ct, targetRate, Report);
+                else if (!session.Controller) await VideoStream.Receive(stream, route, Present, ct, Mode);
                 else throw new VideoFailure("Выбранный экран недоступен.");
             }, ct);
         }
@@ -257,14 +346,15 @@ public partial class MainWindow
         presentingBar = null;
         old?.Close();
         videoReady = false;
+        selectedVideo = null;
+        metricLabels = [];
+        metricValues = ["—", "—", "—"];
     }
 
     private void ClearVideo()
     {
         CloseVideoWindows();
-        displayLease?.Dispose();
-        displayLease = null;
-        chosenScreen = null;
+        ReleaseDisplay();
         videoSupported = false;
         currentVideo = default;
         videoNotice = "";
@@ -286,6 +376,15 @@ public partial class MainWindow
 
     private void RenderVideo()
     {
+        metricLabels = [];
+        if (addingDisplay != null)
+        {
+            var wait = Section("Подключение экрана ULTAX",
+                "Если Windows запросит режим, выберите «Расширить эти экраны». Ожидание длится до 20 секунд.");
+            AddButton(Row(wait), "Отменить", CancelDisplay, true);
+            Section("Проверка экрана", "Программа проверит, что появился отдельный экран ULTAX и основной монитор остался прежним. Для показа потребуется подтверждение на втором ПК.");
+            return;
+        }
         var route = link?.Video ?? default;
         if (route.Busy)
         {
@@ -295,7 +394,14 @@ public partial class MainWindow
                 ? "На втором ПК откройте «Трансляция» и нажмите «Принять показ». Запрос действует 90 секунд."
                 : "Изображение откроется в отдельном окне. Ваш экран останется доступен только на этом ПК."
                 : $"Управление через KVM приостановлено. Чтобы завершить показ, нажмите {Shortcut} на любом ПК.");
-            var line = Text($"{(controller ? chosenScreen?.Label + "    ·    " : "")}{route.Width} × {route.Height}    ·    до 15 кадров/с");
+            string format = selectedVideo switch
+            {
+                VideoMode.Hardware => "H.264    ·    GPU отправителя    ·    до 30 кадров/с",
+                VideoMode.Software => "H.264    ·    CPU отправителя    ·    до 30 кадров/с",
+                VideoMode.Jpeg => "JPEG    ·    до 15 кадров/с",
+                _ => route.Accepted ? "Проверка кодека" : "Ожидание согласия"
+            };
+            var line = Text($"{(controller ? chosenScreen?.Label + "    ·    " : "")}{route.Width} × {route.Height}    ·    {format}");
             line.Foreground = Paint.B("#F2C681");
             line.Margin = new(0,15,0,0);
             state.Children.Add(line);
@@ -303,6 +409,7 @@ public partial class MainWindow
             if (!controller && !route.Accepted) AddButton(buttons, "Принять показ", () => link?.AcceptVideo(route), true);
             AddButton(buttons, route.Accepted ? "Остановить показ" : controller ? "Отменить запрос" : "Отклонить",
                 () => link?.StopVideo(route.Id), route.Accepted);
+            if (videoReady && controller) RenderVideoMetrics();
             Section("Просмотр на втором ПК", "F11 включает и выключает полный экран. Esc в окне просмотра завершает показ. Звук и буфер обмена работают независимо.");
             return;
         }
@@ -310,7 +417,7 @@ public partial class MainWindow
         if (link != null && (!controller || !videoSupported))
         {
             Section(videoSupported ? "Приём изображения" : "Требуется обновление",
-                !videoSupported ? "Для трансляции нужна версия 0.0.5 на обоих ПК." :
+                !videoSupported ? "Для трансляции нужна версия 0.0.5 или новее на обоих ПК." :
                 videoNotice.Length > 0 ? videoNotice : "На управляющем ПК выберите источник и нажмите «Начать показ». Здесь появится запрос.");
             return;
         }
@@ -323,27 +430,65 @@ public partial class MainWindow
         var options = Row(source);
         foreach (int limit in new[] { 720, 1080 })
         {
-            var button = AddButton(options, limit + "p", () => { resolution = limit; Switch(View.Video); }, resolution == limit);
+            var button = AddButton(options, limit + "p", () => { resolution = limit; Switch(View.Video); SaveOptions(); }, resolution == limit);
             AutomationProperties.SetName(button, $"До {limit}p" + (resolution == limit ? ", выбрано" : ""));
         }
         AddButton(options, "Обновить", () => { videoNotice = ""; LoadScreens(); Switch(View.Video); });
         if (link == null) AddButton(options, "Подключить ПК", () => Switch(View.Connection), true);
         else AddButton(options, "Начать показ", BeginVideo, true).IsEnabled = chosenScreen?.Available == true;
 
+        var quality = Section("Кодирование", videoMbps == 0 ?
+            "JPEG передаёт до 15 кадров/с. Размер каждого кадра зависит от изображения." :
+            "H.264 передаёт до 30 кадров/с. Если кодек недоступен, программа выберет JPEG.");
+        var rates = Row(quality);
+        foreach (int value in new[] { 4, 8, 16, 0 })
+        {
+            string label = value == 0 ? "JPEG" : value + " Мбит/с";
+            var option = AddButton(rates, label, () => { videoMbps = value; Switch(View.Video); SaveOptions(); },
+                value == videoMbps);
+            AutomationProperties.SetName(option, (value > 0 ? "H.264, " : "") + label +
+                (value == videoMbps ? ", выбрано" : ""));
+        }
+
         var virtualScreen = screens.FirstOrDefault(s => s.Ultax);
         var extension = Section("Виртуальный экран", displayLease != null ?
             "После показа виртуальный экран отключится. Перед остановкой переместите нужные окна на основной экран." :
             virtualScreen != null ? "Windows обнаружила экран ULTAX. Выберите его в списке источников." :
-            adapterPresent ? "Добавьте экран. В параметрах Windows включите расширение рабочего стола и выберите новый экран выше."
+            adapterPresent ? "Для расширения рабочего стола добавьте экран ULTAX. Показ начнётся после подтверждения на втором ПК."
             : "Драйвер ULTAX не обнаружен. Для расширения рабочего стола нужен активный дополнительный монитор.");
-        if ((adapterPresent && virtualScreen == null) || displayLease != null)
-            AddButton(Row(extension), displayLease == null ? "Добавить экран" : "Отключить экран", ToggleAdapter)
-                .IsEnabled = link != null;
+        if (displayLease != null) AddButton(Row(extension), "Отключить экран", CancelDisplay);
+        else if (adapterPresent && virtualScreen == null)
+        {
+            var actions = Row(extension);
+            AddButton(actions, "Добавить и показать", () => _ = AddDisplay(true), true).IsEnabled = link != null;
+            AddButton(actions, "Только добавить", () => _ = AddDisplay(false)).IsEnabled = link != null;
+        }
         var note = Text($"Активных экранов в Windows — {screens.Length}. " +
             (virtualScreen != null ? $"Монитор ULTAX — {virtualScreen.Width} × {virtualScreen.Height}." :
             "Тестовый сигнал не захватывает рабочий стол."));
         note.Margin = new(0,12,0,0);
         extension.Children.Add(note);
+    }
+
+    private void RenderVideoMetrics()
+    {
+        var panel = Section("Передача за последнюю секунду",
+            "Время до подтверждения включает обработку кадра и обмен по сети. Вывод на панель монитора не учитывается.");
+        var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3, Margin = new(0,15,0,0) };
+        string[] captions = ["Кадров/с", "Поток, Мбит/с", "До подтверждения, мс"];
+        metricLabels = new TextBlock[3];
+        for (int i = 0; i < 3; ++i)
+        {
+            var cell = new StackPanel();
+            cell.Children.Add(Text(captions[i]));
+            var value = Text(metricValues[i], "Heading");
+            value.Foreground = Paint.B("#72DCB6");
+            value.Margin = new(0,4,0,0);
+            cell.Children.Add(value);
+            metricLabels[i] = value;
+            grid.Children.Add(cell);
+        }
+        panel.Children.Add(grid);
     }
 
     private void AddDisplayChoice(Panel parent, Display display)
@@ -388,11 +533,20 @@ public partial class MainWindow
         chosenScreen = screens[1];
         adapterPresent = true;
         if (page == 19) link.Receive(new(Op.VideoOffer, 1, 1920, 1080));
-        if (page >= 20) link.OfferVideo(1920, 1080);
+        if (page is 20 or 21) link.OfferVideo(1920, 1080);
+        if (page >= 22)
+        {
+            screens = [screens[0]];
+            chosenScreen = Display.Pattern;
+            if (page == 23) addingDisplay = new();
+            if (page == 24) { videoMbps = 0; adapterPresent = false; }
+        }
         if (page == 21)
         {
             link.Receive(new(Op.VideoAccept, 1, 1920, 1080));
             videoReady = true;
+            selectedVideo = VideoMode.Hardware;
+            metricValues = ["29,6", "3,57", "12,6"];
         }
         currentVideo = link.Video;
         Switch(View.Video);

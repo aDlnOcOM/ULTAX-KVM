@@ -20,7 +20,7 @@ public partial class MainWindow
     private static string ProfilePath => Path.ChangeExtension(SettingsFile, ".json");
     private string ProfileName => book.Devices.GetValueOrDefault(selectedId)?.Label ?? "По умолчанию";
     private Settings Snapshot() => new(key, (int)Math.Round(speed * 100), edge, edgeDelay,
-        guardSize, zoneFrom, zoneTo, modifiers, exclusions, volume);
+        guardSize, zoneFrom, zoneTo, modifiers, exclusions, volume, resolution, videoMbps);
 
     private void LoadProfiles()
     {
@@ -57,6 +57,8 @@ public partial class MainWindow
         modifiers = opt.Modifiers;
         exclusions = opt.Exclusions;
         volume = opt.Volume;
+        resolution = opt.Resolution;
+        videoMbps = opt.VideoMbps;
         paused = false;
     }
 

@@ -104,7 +104,7 @@ internal static partial class Pairing
     // Each media channel is pinned to the two identities already confirmed on the control connection.
     private static async Task<SslStream> OpenMedia(PairedConnection pair, bool controller, IPAddress local,
         IPAddress peer, CancellationToken ct, int port, SslApplicationProtocol protocol, Frame greeting,
-        Func<Frame, bool> matches)
+        Func<Frame, bool> matches, SslApplicationProtocol? fallback = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(7));
@@ -147,22 +147,23 @@ internal static partial class Pairing
         try
         {
             socket.NoDelay = true;
+            List<SslApplicationProtocol> protocols = fallback.HasValue ? [protocol, fallback.Value] : [protocol];
             if (protocol == AudioProtocol) socket.SendBufferSize = socket.ReceiveBufferSize = 16384;
             if (controller)
                 await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
                 {
                     TargetHost = "ULTAXKVM", ClientCertificates = new() { pair.Certificate },
-                    EnabledSslProtocols = Allowed, ApplicationProtocols = [protocol],
+                    EnabledSslProtocols = Allowed, ApplicationProtocols = protocols,
                     AllowRenegotiation = false, AllowTlsResume = false
                 }, token);
             else
                 await stream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                 {
                     ServerCertificate = pair.Certificate, ClientCertificateRequired = true,
-                    EnabledSslProtocols = Allowed, ApplicationProtocols = [protocol],
+                    EnabledSslProtocols = Allowed, ApplicationProtocols = protocols,
                     AllowRenegotiation = false, AllowTlsResume = false
                 }, token);
-            if (!stream.IsMutuallyAuthenticated || stream.NegotiatedApplicationProtocol != protocol)
+            if (!stream.IsMutuallyAuthenticated || !protocols.Contains(stream.NegotiatedApplicationProtocol))
                 throw new AuthenticationException();
             var hello = new byte[Frame.Length];
             greeting.Write(hello);
