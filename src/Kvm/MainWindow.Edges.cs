@@ -84,7 +84,7 @@ public partial class MainWindow
                 if (BlockedByApp()) Footer.Text = "Переход отключён для активной программы.";
                 else _ = StartControl(rule with { Side = exit.Side, Offset = offset });
             }
-            else if (route is Crossing from) session.OfferReturn(id, offset, exit.Side == from.Side);
+            else if (route is Crossing from) OfferReturn(session, id, offset, exit.Side, exit.Side == from.Side);
             return;
         }
         var track = state.Track;
@@ -101,7 +101,7 @@ public partial class MainWindow
         {
             var position = gate.Sample(DesktopEdge.Read(track), entry.Reverse, entry.Delay, now,
                 entry.Guard, entry.From, entry.To, track);
-            if (position is int offset && DesktopEdge.Free) session.OfferReturn(id, offset);
+            if (position is int offset && DesktopEdge.Free) OfferReturn(session, id, offset, entry.Reverse);
         }
     }
 

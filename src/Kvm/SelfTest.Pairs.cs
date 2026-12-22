@@ -20,7 +20,7 @@ internal static partial class SelfTest
         {
             var p = first.Landing(i);
             var q = second.Landing(i);
-            if (p.Y != q.Y || p.X != 1895 || q.X != 1944 || p.Y is < 216 or > 863)
+            if (p.Y != q.Y || p.X != 1916 || q.X != 1923 || p.Y is < 216 or > 863)
                 throw new InvalidOperationException("Misaligned return");
         }
         Verify(true, "65536 seam positions agree across unequal monitors with a negative origin");

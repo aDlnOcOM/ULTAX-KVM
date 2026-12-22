@@ -71,7 +71,7 @@ internal static partial class SelfTest
             var landed = rotated with { X = x, Y = y };
             var back = middle.Landing(side, landed.Fraction(route.Reverse));
             var returned = middle with { X = back.X, Y = back.Y };
-            Verify(landed.Distance(route.Reverse) == 24 && returned.Distance(side) == 24 &&
+            Verify(landed.Distance(route.Reverse) == 3 && returned.Distance(side) == 3 &&
                 Math.Abs(returned.Along(side) - p.Along(side)) <= 1 &&
                 Crossing.Read(route.Request(17)) == route, "mapped return through " + side);
         }
@@ -245,6 +245,7 @@ internal static partial class SelfTest
         CheckCodecs();
         CheckClipboardConflicts();
         CheckDesktop();
+        CheckPointer();
         CheckEdges();
         CheckEdgeMaps();
         CheckPairs();

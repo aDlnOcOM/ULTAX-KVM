@@ -23,6 +23,7 @@ internal sealed class EdgeTrack(Display[] layout, Display monitor, Edge side, Ed
 
     internal bool Matches(Display[] current) => layout.Length == current.Length &&
         layout.All(screen => current.Contains(screen));
+    internal bool IsCurrent() => DesktopEdge.CurrentLayout(layout);
 
     internal int Segment(int pixel)
     {

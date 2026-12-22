@@ -39,6 +39,7 @@ internal readonly record struct Crossing(Edge Side, int Delay, int Offset, int G
 
 internal readonly record struct ScreenPoint(int Width, int Height, int X, int Y)
 {
+    internal const int Inset = 3;
     internal bool Valid => Width >= 128 && Height >= 128 &&
                            X >= 0 && Y >= 0 && X < Width && Y < Height;
     internal int Distance(Edge edge) => edge switch
@@ -56,11 +57,10 @@ internal readonly record struct ScreenPoint(int Width, int Height, int X, int Y)
 
     internal (int X, int Y) LandingAt(Edge edge, int along)
     {
-        const int inset = 24;
         return edge switch
         {
-            Edge.Left => (inset, along), Edge.Right => (Width - 1 - inset, along),
-            Edge.Top => (along, inset), Edge.Bottom => (along, Height - 1 - inset),
+            Edge.Left => (Inset, along), Edge.Right => (Width - 1 - Inset, along),
+            Edge.Top => (along, Inset), Edge.Bottom => (along, Height - 1 - Inset),
             _ => throw new ArgumentOutOfRangeException(nameof(edge))
         };
     }
@@ -85,7 +85,9 @@ internal sealed class EdgeGate
         if (!point.Valid || edge == Edge.Off) { Reset(); return null; }
         int distance = point.Distance(edge);
         int along = point.Along(edge);
-        if (distance >= 12) armed = true;
+        // A landing in the 8 px shared strip must not trigger a delayed bounce.
+        // Require a deliberate move away before allowing the reverse transfer.
+        if (distance >= Math.Max(ScreenPoint.Inset + 3, (track?.Depth ?? 1) + 4)) armed = true;
         int span = point.Span(edge);
         int part = track?.Segment(along) ?? 0;
         if (part != segment) { since = null; segment = part; }
@@ -108,7 +110,7 @@ internal sealed class EdgeGate
 internal static class DesktopEdge
 {
     [StructLayout(LayoutKind.Sequential)]
-    private struct CursorInfo
+    internal struct CursorInfo
     {
         public int Size, Flags;
         public nint Cursor;
@@ -116,8 +118,21 @@ internal static class DesktopEdge
     }
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int metric);
     [DllImport("user32.dll")] private static extern bool GetCursorInfo(ref CursorInfo info);
+    internal static CursorInfo? CursorState()
+    {
+        var cursor = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
+        return GetCursorInfo(ref cursor) ? cursor : null;
+    }
     [DllImport("user32.dll")] private static extern bool GetClipCursor(out WindowRecovery.Bounds area);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public int Size;
+        public WindowRecovery.Bounds Display, Work;
+        public int Flags;
+    }
+    [DllImport("user32.dll")] private static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);
     [DllImport("UltaxInput.dll")] private static extern int UltaxBusy();
 
     internal static bool Single => GetSystemMetrics(80) == 1;
@@ -140,6 +155,14 @@ internal static class DesktopEdge
         return new(GetSystemMetrics(0), GetSystemMetrics(1), c.X, c.Y);
     }
 
+    internal static int InsetAt(Edge side, EdgeTrack? track)
+    {
+        var c = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
+        if (side == Edge.Off || !GetCursorInfo(ref c) || track == null && !Single) return -1;
+        var point = track?.Point(c.X, c.Y) ?? new ScreenPoint(GetSystemMetrics(0), GetSystemMetrics(1), c.X, c.Y);
+        return point.Valid ? point.Distance(side) : -1;
+    }
+
     internal static (ScreenPoint First, ScreenPoint Second) ReadPair(EdgeTrack first, EdgeTrack second)
     {
         var c = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
@@ -154,6 +177,22 @@ internal static class DesktopEdge
         { return []; }
     }
 
+    // Recheck physical rectangles on the hot path. Full device paths and
+    // descriptions are resolved when the monitor map is built or changed.
+    internal static bool CurrentLayout(IReadOnlyList<Display> monitors)
+    {
+        if (monitors.Count == 0 || GetSystemMetrics(80) != monitors.Count) return false;
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        foreach (var screen in monitors)
+        {
+            if (!GetMonitorInfoW(screen.Handle, ref info) ||
+                info.Display.Left != screen.X || info.Display.Top != screen.Y ||
+                info.Display.Right != screen.X + screen.Width || info.Display.Bottom != screen.Y + screen.Height ||
+                (info.Flags & 1) != (screen.Flags & 1)) return false;
+        }
+        return true;
+    }
+
     internal static bool Allowed(WindowRecovery.Bounds area, int x, int y) =>
         x >= area.Left && y >= area.Top && x < area.Right && y < area.Bottom;
 
@@ -166,7 +205,7 @@ internal static class DesktopEdge
             return false;
         if (track != null)
         {
-            if (track.Side != edge || !track.Matches(Inventory())) return false;
+            if (track.Side != edge || !track.IsCurrent()) return false;
             var position = track.Landing(offset);
             return Move(position.X, position.Y);
         }

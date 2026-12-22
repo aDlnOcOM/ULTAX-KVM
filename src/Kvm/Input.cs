@@ -41,6 +41,12 @@ internal sealed partial class ControlWindow : Window
     private double remainderX, remainderY;
     private int? lastX, lastY;
     private bool closing;
+    private bool granted;
+    private bool moved;
+    internal long Started { get; init; }
+    private Cursor? previousCursor;
+    internal bool PlacementDenied { get; private set; }
+    internal bool PointerUnavailable { get; private set; }
     private readonly PointerRelay? pointer;
     internal int RequestId { get; private set; }
     internal bool FocusDenied { get; private set; }
@@ -99,17 +105,9 @@ internal sealed partial class ControlWindow : Window
                 Close();
                 return;
             }
-            // Reuse the drag grant. A second edge request would move B back
-            // to the entry edge after a successful drop.
-            if (existingGrant != 0)
-            {
-                if (link.Current != (existingGrant, crossing)) { Close(); return; }
-                RequestId = existingGrant;
-                Granted();
-                return;
-            }
-            RequestId = link.Request(crossing);
-            if (RequestId == 0) Close();
+            if (existingGrant == 0 || link.Current != (existingGrant, crossing)) { Close(); return; }
+            RequestId = existingGrant;
+            Granted();
         };
         Deactivated += (_,_) => { if (IsVisible && !closing) Close(); };
         Closing += (_,_) =>
@@ -118,20 +116,50 @@ internal sealed partial class ControlWindow : Window
             systemKeys?.Dispose();
             DesktopInput.UltaxWatchMouse(0);
             link.Return();
-            if (Mouse.OverrideCursor == Cursors.None) Mouse.OverrideCursor = null;
-            pointer?.Restore();
+            // Land while the old cursor is still hidden. Do not visit the
+            // original edge first, especially when returning to another display.
+            bool placed = false;
+            if (granted && crossing != null && !link.IsClosed)
+            {
+                placed = DesktopEdge.Place(ReturnSide, ReturnOffset, link.Edges.Routes.At(ReturnSide));
+                PlacementDenied = !placed;
+            }
+            pointer?.Restore(placed);
+            if (link.Trace?.Enabled == true)
+            {
+                var step = LayoutDenied ? HandoffStep.LayoutDenied : FocusDenied ? HandoffStep.FocusDenied :
+                    PointerUnavailable ? HandoffStep.PointerRestricted : PlacementDenied ? HandoffStep.PlacementDenied :
+                    link.IsClosed ? HandoffStep.Disconnected : HandoffStep.Returned;
+                link.Trace.Record(step, link, RequestId, ReturnSide, inset: placed ?
+                    DesktopEdge.InsetAt(ReturnSide, link.Edges.Routes.At(ReturnSide)) : -1);
+            }
+            if (granted && Mouse.OverrideCursor == Cursors.None) Mouse.OverrideCursor = previousCursor;
             foreach (var panel in companions)
                 if (panel.IsVisible) panel.Close();
         };
     }
 
-    internal void Granted()
+    private void Granted()
     {
-        if (closing || !IsActive || hwnd != DesktopInput.GetForegroundWindow()) return;
+        if (closing || granted || RequestId == 0 || link.Current.Id != RequestId) return;
+        if (!IsActive || hwnd != DesktopInput.GetForegroundWindow())
+        {
+            FocusDenied = true;
+            Close();
+            return;
+        }
+        previousCursor = Mouse.OverrideCursor;
         Mouse.OverrideCursor = Cursors.None;
         SetCursor(0);
-        pointer?.Begin();
+        granted = true;
+        if (pointer != null && !pointer.Begin())
+        {
+            PointerUnavailable = true;
+            Close();
+            return;
+        }
         BeginSystemKeys();
+        link.Trace?.Record(HandoffStep.Ready, link, RequestId, ReturnSide, Started);
     }
 
     internal void ReturnAt(int offset, Edge side)
@@ -147,26 +175,52 @@ internal sealed partial class ControlWindow : Window
         remainderY += y * speed;
         int dx = (int)remainderX, dy = (int)remainderY;
         remainderX -= dx; remainderY -= dy;
-        if (dx != 0 || dy != 0)
-            link.Send(kind, Math.Clamp(dx,-8192,8192), Math.Clamp(dy,-8192,8192));
+        if (dx == 0 && dy == 0) return;
+        if (!moved)
+        {
+            moved = true;
+            link.Trace?.Record(HandoffStep.FirstMotion, link, RequestId, ReturnSide, Started);
+        }
+        link.Send(kind, Math.Clamp(dx,-8192,8192), Math.Clamp(dy,-8192,8192));
+    }
+
+    private bool FlushPointer()
+    {
+        if (pointer == null) return true;
+        var delta = pointer.Read();
+        if (!pointer.Ready)
+        {
+            PointerUnavailable = true;
+            Close();
+            return false;
+        }
+        MoveBy(Op.PixelMove, delta.X, delta.Y);
+        return true;
     }
 
     private nint WindowMessage(nint window, int id, nint w, nint l, ref bool handled)
     {
         if (closing || !IsActive || !IsVisible || window != DesktopInput.GetForegroundWindow()) return 0;
-        if (id == 0x200 && pointer?.Ready == true && link.Active)
+        if (id == 0x20 && granted && (l.ToInt64() & 65535) == 1) // WM_SETCURSOR, HTCLIENT
         {
-            var delta = pointer.Read();
-            MoveBy(Op.PixelMove, delta.X, delta.Y);
+            SetCursor(0);
+            handled = true;
+            return 1;
         }
-        if (id == 0xFF && w == 0 && link.Active)
+        if (id == 0x200 && granted && pointer != null && link.Current.Id == RequestId)
+        {
+            FlushPointer();
+            return 0;
+        }
+        if (id == 0xFF && w == 0 && granted && link.Current.Id == RequestId)
         {
             int mode = DesktopInput.UltaxReadMouse(l, out var m);
             if (mode == 0) return 0;
-            if (pointer?.Ready == true)
+            if (pointer != null)
             {
-                var delta = pointer.Read();
-                MoveBy(Op.PixelMove, delta.X, delta.Y);
+                // Windows coalesces WM_MOUSEMOVE. Only flush ahead of a button
+                // or wheel event here so the click cannot overtake its movement.
+                if (m.Buttons == 0 || !FlushPointer()) return 0;
             }
             else if (mode == 2)
             {
@@ -195,7 +249,8 @@ internal sealed partial class ControlWindow : Window
         }
         if (DesktopInput.UltaxValidate(Op.Key, scan, down ? 1 : 0) == 0) return 0;
         handled = true;
-        if (!link.Active || !link.SupportsV8 && scan is 1 or 0x15B or 0x15C) return 0;
+        if (!granted || link.Current.Id != RequestId || !link.SupportsV8 && scan is 1 or 0x15B or 0x15C) return 0;
+        if (!FlushPointer()) return 0;
         if (down) keys.Add(scan);
         else if (!keys.Remove(scan)) return 0;
         link.Send(Op.Key, scan, down ? 1 : 0);

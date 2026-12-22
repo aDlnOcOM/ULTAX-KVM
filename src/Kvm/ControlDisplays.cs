@@ -35,8 +35,11 @@ internal sealed partial class ControlWindow
         return false;
     }
 
-    private static nint KeepOwnerActive(nint window, int id, nint w, nint l, ref bool handled)
+    private nint KeepOwnerActive(nint window, int id, nint w, nint l, ref bool handled)
     {
+        if (id == 0x200 && !closing && granted && IsActive && pointer != null &&
+            hwnd == DesktopInput.GetForegroundWindow() && link.Current.Id == RequestId)
+            FlushPointer();
         if (id != 0x0021) return 0; // WM_MOUSEACTIVATE
         handled = true;
         return 3; // MA_NOACTIVATE
@@ -63,9 +66,8 @@ internal sealed partial class ControlWindow
             panel.Show();
             if (closing || !Fit(handle, screen)) return false;
         }
-        var current = DesktopEdge.Inventory();
         return IsActive && hwnd == DesktopInput.GetForegroundWindow() &&
-            monitors.Length == current.Length && monitors.All(current.Contains);
+            DesktopEdge.CurrentLayout(monitors);
     }
 
     internal static void Position(nint panel, Display monitor, (int X, int Y) point)

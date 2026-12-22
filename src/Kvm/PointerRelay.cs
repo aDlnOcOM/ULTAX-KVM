@@ -4,7 +4,8 @@ namespace Ultax;
 
 // Read the physical distance Windows actually moved on A, including mouse speed
 // and acceleration. Leave the user's system settings and cursor clip intact.
-internal sealed class PointerRelay(Display? selected)
+internal sealed class PointerRelay(Display? selected,
+    Func<(int X, int Y)?>? sample = null, Func<int, int, bool>? move = null)
 {
     [StructLayout(LayoutKind.Sequential)]
     private struct Position { public int X, Y; }
@@ -15,7 +16,11 @@ internal sealed class PointerRelay(Display? selected)
     [DllImport("user32.dll")] private static extern bool ScreenToClient(nint window, ref Position value);
     [DllImport("user32.dll")] private static extern bool PostMessageW(nint window, int message, nint w, nint l);
     [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int key);
-    private Position original, last;
+    private readonly Func<(int X, int Y)?> read = sample ?? ReadPosition;
+    private readonly Func<int,int,bool> place = move ?? DesktopEdge.Move;
+    private (int X, int Y) original, last;
+    private bool restore;
+    private static (int X, int Y)? ReadPosition() => GetCursorPos(out var p) ? (p.X, p.Y) : null;
     private Display? source;
     internal bool Ready { get; private set; }
 
@@ -31,18 +36,23 @@ internal sealed class PointerRelay(Display? selected)
         PostMessageW(capture, 0x202, 0, point); // WM_LBUTTONUP, no click in the target
     }
 
-    internal void Begin()
+    internal bool Begin()
     {
-        if (!GetCursorPos(out original)) return;
+        if (read() is not { } current) return false;
+        original = current;
         source = selected ?? DesktopEdge.Inventory().FirstOrDefault(m => m.Contains(original.X, original.Y));
-        if (source != null) Ready = Center(source);
+        return Ready = source != null && Center(source);
     }
 
     private bool Center(Display screen)
     {
         int x = screen.X + screen.Width / 2, y = screen.Y + screen.Height / 2;
-        if (!DesktopEdge.Move(x,y)) return false;
-        last = new() { X = x, Y = y };
+        if (!place(x, y)) return false;
+        restore = true;
+        // The clip can change between the preflight and SetCursorPos. The
+        // requested coordinates are never a reliable baseline for the next event.
+        if (read() is not { } actual || AtMargin(screen, actual.X, actual.Y)) return false;
+        last = actual;
         return true;
     }
 
@@ -52,17 +62,22 @@ internal sealed class PointerRelay(Display? selected)
 
     internal (int X, int Y) Read()
     {
-        if (source == null || !Ready || !GetCursorPos(out var current)) return (0,0);
+        if (source == null || !Ready) return (0,0);
+        if (read() is not { } current)
+        {
+            Ready = false;
+            return (0,0);
+        }
         var delta = (current.X - last.X, current.Y - last.Y);
         last = current;
         if (AtMargin(source, current.X, current.Y)) Ready = Center(source);
         return delta;
     }
 
-    internal void Restore()
+    internal void Restore(bool placedAtEdge = false)
     {
-        if (Ready && DesktopInput.UltaxDesktopReady() != 0)
-            DesktopEdge.Move(original.X, original.Y);
-        Ready = false;
+        if (restore && !placedAtEdge && (move != null || DesktopInput.UltaxDesktopReady() != 0))
+            place(original.X, original.Y);
+        restore = Ready = false;
     }
 }

@@ -88,7 +88,13 @@ public partial class MainWindow
     {
         session.DragPrepared += id => Dispatcher.InvokeAsync(() =>
         {
-            if (sendingDrag is { } drag && drag.Session == session && drag.Transfer == id) drag.Ready = true;
+            if (sendingDrag is not { } drag || drag.Session != session || drag.Transfer != id || drag.Ready) return;
+            if (session.Current.Id != drag.Grant || !LeftHeld || session.Controller && !drag.Pointer.Begin())
+            {
+                FinishDrag(drag);
+                return;
+            }
+            drag.Ready = true;
         });
         session.DragFinished += (id, drop) => Dispatcher.InvokeAsync(() =>
         {
@@ -156,6 +162,7 @@ public partial class MainWindow
             if (!drag.Dropped && session.Controller && drag.Ready && drag.Pointer.Ready)
             {
                 var (dx,dy) = drag.Pointer.Read();
+                if (!drag.Pointer.Ready) { FinishDrag(drag); return true; }
                 if (dx != 0 || dy != 0) session.Send(Op.PixelMove, Math.Clamp((int)Math.Round(dx * speed),-8192,8192),
                     Math.Clamp((int)Math.Round(dy * speed),-8192,8192));
             }
@@ -206,7 +213,7 @@ public partial class MainWindow
                     e.Data.GetData(DataFormats.FileDrop, false) is not string[] { Length: > 0 and <= 32 } paths) return;
                 var point = DesktopEdge.Read(track);
                 if (!point.Valid || track.Offset(point.Along(track.Side)) is not int offset ||
-                    session.Edges.Rule is not Crossing rule || !track.Matches(DesktopEdge.Inventory())) return;
+                    session.Edges.Rule is not Crossing rule || !track.IsCurrent()) return;
                 var edge = rule with { Side = track.Side, Offset = offset };
                 int grant = controller ? session.Request(edge) : session.Current.Id;
                 if (grant == 0) return;
@@ -264,11 +271,7 @@ public partial class MainWindow
             if (link == session && sendingDrag == drag && session.Current.Id == drag.Grant && LeftHeld)
             {
                 drag.Transfer = session.Offer(Op.ClipDrag, bytes, 0, access);
-                if (drag.Transfer != 0)
-                {
-                    if (session.Controller) drag.Pointer.Begin();
-                    return;
-                }
+                if (drag.Transfer != 0) return;
             }
         }
         catch (Exception error) when (TransferError(error)) { }
@@ -292,7 +295,7 @@ public partial class MainWindow
             Edge.Right => Edge.Left, Edge.Left => Edge.Right, Edge.Bottom => Edge.Top, _ => Edge.Bottom
         };
         var track = session.Edges.Routes.At(target);
-        if (track == null || !track.Matches(DesktopEdge.Inventory()) ||
+        if (track == null || !track.IsCurrent() ||
             remote && (from.Side != side || from.Offset != offset) ||
             !remote && (control?.RequestId != session.Current.Id || !LeftHeld)) return false;
         var data = DragPacket.FileList(files);

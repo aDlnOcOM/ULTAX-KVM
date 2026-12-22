@@ -113,6 +113,7 @@ public partial class MainWindow : Window
     private void DisplayChanged(object? sender, EventArgs e) => Dispatcher.InvokeAsync(() =>
     {
         if (exiting) return;
+        parkedCursor.Clear();
         if (link?.Current.Route != null || control != null)
             Cancel("Конфигурация экрана изменилась. Подключитесь заново.");
         else
@@ -330,6 +331,7 @@ public partial class MainWindow : Window
         line.Children.Add(slider);
         AddButton(line,"Сбросить", () => slider.Value = 100);
         Section("Остановка сеанса", "При потере фокуса окно управления закрывается. Если второй ПК перестаёт отвечать, соединение автоматически завершается.");
+        RenderHandoffTrace();
     }
 
     private void RenderConnection()
@@ -464,7 +466,7 @@ public partial class MainWindow : Window
             SelectProfile(pair.Device);
             if (!Persist()) status = "Профиль действует только до выхода.";
             using var session = new Link(initiating, new DesktopInput(), NativeClip.GetClipboardSequenceNumber,
-                pair.SupportsEdgeMap, pair.SupportsPairs, pair.SupportsV8);
+                pair.SupportsEdgeMap, pair.SupportsPairs, pair.SupportsV8) { Trace = handoffs };
             link = session;
             ConnectSound(session, pair, ((IPEndPoint)socket.Client.LocalEndPoint!).Address,
                 ((IPEndPoint)socket.Client.RemoteEndPoint!).Address);
@@ -475,9 +477,10 @@ public partial class MainWindow : Window
             session.Changed += on => Dispatcher.InvokeAsync(() =>
             {
                 if (link != session || session.Active != on) return;
-                if (on && initiating) control?.Granted();
+                if (!initiating) parkedCursor.OnGrantChanged(session, on);
                 Title = on ? "ULTAX KVM  ·  " + (initiating ? "Управление " : "Ввод от ") + peerName : "ULTAX KVM";
                 RefreshEdgeTimer();
+                if (initiating && on && (starting || control != null)) return;
                 if (current is View.Home or View.Connection or View.Edges) Switch(current);
                 else Footer.Text = on ? (initiating ? "Ввод на " : "Ввод от ") + peerName : "Ввод на этом ПК";
             });
@@ -507,6 +510,7 @@ public partial class MainWindow : Window
 
     private void Cancel(string result)
     {
+        parkedCursor.Clear();
         var old = connecting;
         connecting = null;
         var session = link;
@@ -542,6 +546,8 @@ public partial class MainWindow : Window
             return;
         }
         starting = true;
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        handoffs.Record(HandoffStep.Start, session, existingGrant, passage?.Side ?? Edge.Off);
         try
         {
             CloseMonitorLabels();
@@ -551,7 +557,8 @@ public partial class MainWindow : Window
             if (DesktopInput.ModifiersHeld()) { Footer.Text = "Отпустите клавиши и повторите переключение."; return; }
             var state = session.Edges;
             var track = passage is Crossing path ? state.Routes.At(path.Side) : null;
-            var monitors = DesktopEdge.Inventory();
+            var monitors = DesktopEdge.CurrentLayout(edgeMap.Screens)
+                ? edgeMap.Screens.ToArray() : DesktopEdge.Inventory();
             if (passage != null && session.MappedEdges &&
                 (track == null || !session.Edges.Ready || !track.Matches(monitors)))
             {
@@ -560,8 +567,29 @@ public partial class MainWindow : Window
                 Footer.Text = "Переход недоступен. Проверьте схему в разделе «Экраны».";
                 return;
             }
+            if (existingGrant == 0)
+            {
+                // Do not create a transparent foreground window while the peer
+                // is still deciding. All input stays local until the grant.
+                var foreground = DesktopInput.GetForegroundWindow();
+                existingGrant = await session.RequestControl(passage, started);
+                if (link != session || session.IsClosed) return;
+                if (existingGrant == 0)
+                {
+                    Footer.Text = "Переход отклонён. Проверьте экраны и отпустите клавиши на втором ПК.";
+                    return;
+                }
+                if (session.Current.Id != existingGrant || session.Video.Busy || DisplayPending ||
+                    foreground != DesktopInput.GetForegroundWindow() ||
+                    (passage != null ? !DesktopEdge.Free : DesktopInput.ModifiersHeld())) return;
+                if (passage is Crossing crossing)
+                {
+                    var point = DesktopEdge.Read(track);
+                    if (!point.Valid || point.Distance(crossing.Side) >= (track?.Depth ?? 1)) return;
+                }
+            }
             var capture = new ControlWindow(session, peerName, speed, passage, monitors,
-                passage != null ? track?.Monitor : null, matchPointer, bindings.Return, existingGrant);
+                passage != null ? track?.Monitor : null, matchPointer, bindings.Return, existingGrant) { Started = started };
             control = capture;
             RefreshEdgeTimer();
             capture.Closed += (_,_) =>
@@ -576,8 +604,9 @@ public partial class MainWindow : Window
                 {
                     Footer.Text = $"Windows не передала фокус. Нажмите {Shortcut}.";
                 }
-                else if (passage != null && capture.RequestId != 0 &&
-                    !DesktopEdge.Place(capture.ReturnSide, capture.ReturnOffset, state.Routes.At(capture.ReturnSide)))
+                else if (capture.PointerUnavailable)
+                    Footer.Text = "Windows ограничила движение указателя. Управление возвращено на этот ПК.";
+                else if (capture.PlacementDenied)
                     Footer.Text = "Ввод на этом ПК. Windows не переместила курсор на выбранный монитор.";
             };
             capture.Show();

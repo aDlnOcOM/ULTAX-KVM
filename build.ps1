@@ -88,7 +88,7 @@ $mismatch = Compare-Object $expected $files
 if ($mismatch) { throw "Unexpected or missing release files: $($mismatch.InputObject -join ', ')" }
 $version = ([xml](Get-Content -LiteralPath '.\src\Kvm\Kvm.csproj' -Raw)).Project.PropertyGroup.Version
 $product = (Get-Item -LiteralPath "$output\ULTAXKVM.exe").VersionInfo.ProductVersion
-if ($version -notmatch '^\d+\.\d+\.\d+$' -or $product.Split('+')[0] -ne $version) {
+if ($version -notmatch '^\d+\.\d+\.\d+(-dev\.\d+)?$' -or $product.Split('+')[0] -ne $version) {
     throw "Unexpected release version: $product"
 }
 $name = "ULTAXKVM-$version-win-x64.zip"

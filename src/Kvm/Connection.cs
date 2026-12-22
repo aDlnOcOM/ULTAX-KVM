@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -210,6 +211,12 @@ internal enum Op
 
 internal readonly record struct Frame(Op Kind, int Id, int X = 0, int Y = 0)
 {
+    // Combine only consecutive pixels on the same ray. Reversals and turns
+    // must survive, particularly near a clipped edge or a monitor boundary.
+    internal bool Joins(Frame next) => Kind == Op.PixelMove && next.Kind == Kind && next.Id == Id &&
+        (long)X * next.Y == (long)Y * next.X && (long)X * next.X + (long)Y * next.Y > 0 &&
+        Math.Abs((long)X + next.X) <= 8192 && Math.Abs((long)Y + next.Y) <= 8192;
+
     internal const int Length = 16;
     internal void Write(Span<byte> data)
     {
@@ -241,6 +248,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
     private readonly object gate = new();
     private readonly CancellationTokenSource stop = new();
     private int active, serial, pending, ping, pong;
+    private TaskCompletionSource<int>? awaitingControl;
     private long responseAt, askedAt;
     private bool closed;
     private Crossing? route;
@@ -248,6 +256,10 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
     internal event Action<int>? Declined;
     internal event Action<bool>? Changed;
     internal bool Active { get { lock (gate) return active != 0; } }
+    internal int QueueDepth => output.Reader.Count;
+    internal HandoffTrace? Trace { get; init; }
+    private long requestStart;
+    internal bool IsClosed { get { lock (gate) return closed; } }
     internal bool Controller => controller;
     internal bool SupportsV8 => desktop;
     internal (int Id, Crossing? Route) Current
@@ -260,7 +272,23 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
         if (!output.Writer.TryWrite(item)) Dispose();
     }
 
-    internal int Request(Crossing? crossing = null)
+    internal Task<int> RequestControl(Crossing? crossing, long started)
+    {
+        lock (gate)
+        {
+            if (Request(crossing, started) == 0) return Task.FromResult(0);
+            awaitingControl = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return awaitingControl.Task;
+        }
+    }
+
+    private void CompleteRequest(int id)
+    {
+        awaitingControl?.TrySetResult(id);
+        awaitingControl = null;
+    }
+
+    internal int Request(Crossing? crossing = null, long started = 0)
     {
         lock (gate)
         {
@@ -269,6 +297,8 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
             askedAt = Environment.TickCount64;
             route = crossing;
             pending = ++serial;
+            requestStart = started != 0 ? started : Stopwatch.GetTimestamp();
+            Trace?.Record(HandoffStep.Requested, this, pending, crossing?.Side ?? Edge.Off, requestStart);
             Queue(crossing?.Request(pending) ?? new(Op.Request, pending));
             return pending;
         }
@@ -280,7 +310,10 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
         {
             if (!controller && !closed && active == id && id > 0 && route != null &&
                 offset is >= 0 and <= 65535 && (!across || pairedRule))
+            {
+                Trace?.Record(HandoffStep.ReturnOffered, this, id, across ? route.Value.Side : route.Value.Reverse);
                 Queue(new(Op.ReturnEdge, id, across ? 1 : 0, offset));
+            }
         }
     }
 
@@ -297,6 +330,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
             if (closed || !controller || (active | pending) == 0) return;
             int id = active | pending;
             active = pending = 0;
+            CompleteRequest(0);
             route = null;
             Queue(new(Op.Release, id));
             Changed?.Invoke(false);
@@ -336,20 +370,27 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                 case Op.Request when !controller && active == 0 && packet.Id > serial:
                     serial = packet.Id;
                     var requested = Crossing.Read(packet);
+                    long entering = Stopwatch.GetTimestamp();
                     if (video.Busy || requested is Crossing next &&
                         (!AllowsEdge(next) || !input.Enter(next, edgeRoutes.At(next.Reverse))))
                     {
+                        Trace?.Record(HandoffStep.Declined, this, serial, requested?.Reverse ?? Edge.Off, entering);
                         Queue(new(Op.Decline, serial));
                         break;
                     }
                     route = requested;
                     active = serial;
+                    if (Trace?.Enabled == true && requested is Crossing landed)
+                        Trace.Record(HandoffStep.Placed, this, active, landed.Reverse, entering,
+                            input is DesktopInput ? DesktopEdge.InsetAt(landed.Reverse, edgeRoutes.At(landed.Reverse)) : -1);
                     Changed?.Invoke(true);
                     Queue(new(Op.Grant, active));
                     break;
                 case Op.Decline when controller:
                     if (packet.Id != pending) return;
+                    Trace?.Record(HandoffStep.Declined, this, pending, route?.Side ?? Edge.Off, requestStart);
                     pending = 0;
+                    CompleteRequest(0);
                     route = null;
                     Declined?.Invoke(packet.Id);
                     break;
@@ -357,6 +398,8 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                     if (packet.Id != pending) return;
                     active = pending;
                     pending = 0;
+                    Trace?.Record(HandoffStep.Confirmed, this, active, route?.Side ?? Edge.Off, requestStart);
+                    CompleteRequest(active);
                     Changed?.Invoke(true);
                     break;
                 case Op.ReturnEdge when controller:
@@ -416,6 +459,14 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                     n += WriteClip(packet, buffer.AsSpan(n));
                     break;
                 }
+                if (packet.Kind == Op.PixelMove)
+                {
+                    for (int i = 1; i < 16 && output.Reader.TryPeek(out var next) && packet.Joins(next); ++i)
+                    {
+                        if (!output.Reader.TryRead(out next)) break;
+                        packet = packet with { X = packet.X + next.X, Y = packet.Y + next.Y };
+                    }
+                }
                 packet.Write(buffer.AsSpan(n));
                 n += Frame.Length;
             }
@@ -470,6 +521,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
             RevokeVideo();
             ResetClip();
             active = pending = 0;
+            CompleteRequest(0);
             route = null;
             if (!controller) input.Release();
             output.Writer.TryComplete();

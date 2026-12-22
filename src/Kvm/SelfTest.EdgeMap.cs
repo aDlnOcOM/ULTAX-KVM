@@ -34,7 +34,7 @@ internal static partial class SelfTest
         Verify(track.Ranges.SequenceEqual([new EdgeRange(32, 299), new EdgeRange(780, 1047)]) &&
             track.Length == 536 && track.Offset(300) == null && track.Offset(779) == null &&
             track.Offset(32) == 0 && track.Offset(1047) == 65535 &&
-            track.Landing(0) == (1895, 32) && track.Landing(65535) == (1895, 1047),
+            track.Landing(0) == (1916, 32) && track.Landing(65535) == (1916, 1047),
             "partially shared side maps its two exposed pieces without a gap in wire coordinates");
         Verify(track.Matches([west, part, main]) && !track.Matches([main, west]) &&
             !track.Matches([main, part, west with { Y = -199 }]) &&
@@ -42,12 +42,12 @@ internal static partial class SelfTest
             "active handoff rechecks the complete current layout before moving the pointer");
         var vertical = new EdgeMap(screens, "b").Resolve(rule, true).Track!;
         Verify(vertical.Point(-1080, -200) == new ScreenPoint(1080, 1920, 0, 0) &&
-            !vertical.Point(0, 100).Valid && vertical.Landing(0) == (-1056, -168) &&
-            vertical.Landing(65535) == (-1056, 1687), "negative coordinates and portrait monitor landing");
+            !vertical.Point(0, 100).Valid && vertical.Landing(0) == (-1077, -168) &&
+            vertical.Landing(65535) == (-1077, 1687), "negative coordinates and portrait monitor landing");
         var above = new Display(4, 1280, 720, 0, "DISPLAY4", "", "d", 320, -720);
         var top = new EdgeMap([main, above], "a").Resolve(rule with { Side = Edge.Top }, false).Track!;
         Verify(top.Ranges.SequenceEqual([new EdgeRange(32, 319), new EdgeRange(1600, 1887)]) &&
-            top.Landing(65535) == (1887, 24) &&
+            top.Landing(65535) == (1887, 3) &&
             new EdgeMap([main, above], "d").Resolve(rule with { Side = Edge.Bottom }, false).Track == null,
             "horizontal shared seam and opposite edge tested independently");
         var gate = new EdgeGate();
