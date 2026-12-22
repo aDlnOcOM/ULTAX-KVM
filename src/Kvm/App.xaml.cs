@@ -6,7 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Automation;
 using System.Runtime.InteropServices;
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
-namespace Axis;
+namespace Ultax;
 public partial class App : Application
 {
     private Mutex? single;
@@ -35,10 +35,10 @@ public partial class App : Application
             catch (Exception error) { Console.Error.WriteLine(error); Shutdown(1); }
             return;
         }
-        single = new Mutex(true, @"Local\AxisKVM_0", out var created);
+        single = new Mutex(true, @"Local\ULTAXKVM_0", out var created);
         if (!created)
         {
-            MessageBox.Show("Axis KVM уже запущен.", "Axis KVM");
+            MessageBox.Show("ULTAX KVM уже запущен.", "ULTAX KVM");
             Shutdown();
             return;
         }
@@ -50,13 +50,26 @@ public partial class App : Application
     private static void Render()
     {
         Directory.CreateDirectory("out");
+        using var session = new Link(true, new DesktopInput());
+        foreach (Crossing? crossing in new Crossing?[] { null, new(Edge.Right, 200, 32000) })
+        {
+            var overlay = new ControlWindow(session, "LAPTOP-B", 1.0, crossing);
+            var content = (FrameworkElement)overlay.Content;
+            var size = new Size(1366, 768);
+            content.Measure(size);
+            content.Arrange(new Rect(size));
+            if (content.ActualWidth <= 0 || content.ActualHeight <= 0 || overlay.AllowsTransparency != crossing.HasValue)
+                throw new InvalidOperationException("Invalid control window.");
+        }
+        Console.WriteLine("PASS control window layouts (manual and edge).");
         double minimum = double.PositiveInfinity;
-        for (int i = 0; i < 12; ++i)
+        const int states = 11;
+        for (int i = 0; i < states * 2; ++i)
         {
             var window = new MainWindow(true);
             var content = (FrameworkElement)window.Content;
-            window.PreviewPage(i % 6);
-            var size = i >= 6 ? new Size(952, 628) : new Size(1120,744);
+            window.PreviewPage(i % states);
+            var size = i >= states ? new Size(952, 628) : new Size(1120,744);
             content.Measure(size);
             content.Arrange(new Rect(size));
             content.UpdateLayout();
@@ -78,7 +91,7 @@ public partial class App : Application
             encoder.Save(file);
         }
         Console.WriteLine($"PASS text on opaque backgrounds: minimum contrast {minimum:F2}:1.");
-        Console.WriteLine("PASS 12 layout checks (two sizes, six states).");
+        Console.WriteLine($"PASS {states * 2} layout checks (two sizes, {states} states).");
     }
 
     private static double Luminance(Color color)

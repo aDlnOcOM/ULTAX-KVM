@@ -10,7 +10,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading.Channels;
 
-namespace Axis;
+namespace Ultax;
 
 internal static class Lan
 {
@@ -53,14 +53,14 @@ internal sealed class PairingRejected : Exception;
 
 internal static class Pairing
 {
-    private static readonly SslApplicationProtocol Protocol = new("axis-kvm/1");
+    private static readonly SslApplicationProtocol Protocol = new("ultax-kvm/2");
     private const SslProtocols Allowed = SslProtocols.Tls12 | SslProtocols.Tls13;
     private static readonly UTF8Encoding HostEncoding = new(false, true);
 
     private static X509Certificate2 Identity()
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var request = new CertificateRequest("CN=AxisKVM", key, HashAlgorithmName.SHA256);
+        var request = new CertificateRequest("CN=ULTAXKVM", key, HashAlgorithmName.SHA256);
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
         var now = DateTimeOffset.UtcNow;
         using var cert = request.CreateSelfSigned(now.AddMinutes(-5), now.AddHours(24));
@@ -77,7 +77,7 @@ internal static class Pairing
     {
         if (certificate is not X509Certificate2 cert || chain == null ||
             errors.HasFlag(SslPolicyErrors.RemoteCertificateNotAvailable)) return false;
-        return cert.Subject == "CN=AxisKVM" && cert.Issuer == cert.Subject &&
+        return cert.Subject == "CN=ULTAXKVM" && cert.Issuer == cert.Subject &&
             cert.NotBefore <= DateTime.Now && cert.NotAfter >= DateTime.Now &&
             chain.ChainStatus.All(x => x.Status is X509ChainStatusFlags.UntrustedRoot or X509ChainStatusFlags.NoError);
     }
@@ -100,7 +100,7 @@ internal static class Pairing
             if (controller)
                 await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
                 {
-                    TargetHost = "AxisKVM", ClientCertificates = new() {cert},
+                    TargetHost = "ULTAXKVM", ClientCertificates = new() {cert},
                     EnabledSslProtocols = Allowed, ApplicationProtocols = [Protocol],
                     AllowRenegotiation = false, AllowTlsResume = false
                 }, ct);
@@ -142,7 +142,7 @@ internal static class Pairing
     }
 }
 
-internal enum Op { Ping = 1, Pong, Request, Grant, Release, Move = 10, Button, Wheel, Key }
+internal enum Op { Ping = 1, Pong, Request, Grant, Release, ReturnEdge, Decline, Move = 10, Button, Wheel, Key }
 
 internal readonly record struct Frame(Op Kind, int Id, int X = 0, int Y = 0)
 {
@@ -162,6 +162,7 @@ internal readonly record struct Frame(Op Kind, int Id, int X = 0, int Y = 0)
 
 internal interface IInput
 {
+    bool Enter(Crossing crossing);
     bool Apply(Frame frame);
     void Release();
 }
@@ -177,23 +178,41 @@ internal sealed class Link(bool controller, IInput input) : IDisposable
     private int active, serial, pending, ping, pong;
     private long responseAt, askedAt;
     private bool closed;
+    private Crossing? route;
+    internal event Action<int, int>? ReturnOffered;
+    internal event Action<int>? Declined;
     internal event Action<bool>? Changed;
     internal bool Active { get { lock (gate) return active != 0; } }
     internal bool Controller => controller;
+    internal (int Id, Crossing? Route) Current
+    {
+        get { lock (gate) return (active, active == 0 ? null : route); }
+    }
 
     private void Queue(Frame item)
     {
         if (!output.Writer.TryWrite(item)) Dispose();
     }
 
-    internal void Request()
+    internal int Request(Crossing? crossing = null)
     {
         lock (gate)
         {
-            if (!controller || closed || active != 0 || pending != 0) return;
+            if (!controller || closed || active != 0 || pending != 0) return 0;
             askedAt = Environment.TickCount64;
+            route = crossing;
             pending = ++serial;
-            Queue(new(Op.Request, pending));
+            Queue(crossing?.Request(pending) ?? new(Op.Request, pending));
+            return pending;
+        }
+    }
+
+    internal void OfferReturn(int id, int offset)
+    {
+        lock (gate)
+        {
+            if (!controller && !closed && active == id && id > 0 && route != null && offset is >= 0 and <= 65535)
+                Queue(new(Op.ReturnEdge, id, 0, offset));
         }
     }
 
@@ -210,6 +229,7 @@ internal sealed class Link(bool controller, IInput input) : IDisposable
             if (closed || !controller || (active | pending) == 0) return;
             int id = active | pending;
             active = pending = 0;
+            route = null;
             Queue(new(Op.Release, id));
             Changed?.Invoke(false);
         }
@@ -234,9 +254,23 @@ internal sealed class Link(bool controller, IInput input) : IDisposable
                     }
                     break;
                 case Op.Request when !controller && active == 0 && packet.Id > serial:
-                    active = serial = packet.Id;
+                    serial = packet.Id;
+                    var requested = Crossing.Read(packet);
+                    if (requested is Crossing next && !input.Enter(next))
+                    {
+                        Queue(new(Op.Decline, serial));
+                        break;
+                    }
+                    route = requested;
+                    active = serial;
                     Changed?.Invoke(true);
                     Queue(new(Op.Grant, active));
+                    break;
+                case Op.Decline when controller:
+                    if (packet.Id != pending) return;
+                    pending = 0;
+                    route = null;
+                    Declined?.Invoke(packet.Id);
                     break;
                 case Op.Grant when controller:
                     if (packet.Id != pending) return;
@@ -244,8 +278,16 @@ internal sealed class Link(bool controller, IInput input) : IDisposable
                     pending = 0;
                     Changed?.Invoke(true);
                     break;
-                case Op.Release when !controller && packet.Id == active:
+                case Op.ReturnEdge when controller:
+                    if (packet.Id != active) return;
+                    if (route == null || packet.X != 0 || packet.Y is < 0 or > 65535)
+                        throw new InvalidDataException();
+                    ReturnOffered?.Invoke(active, packet.Y);
+                    break;
+                case Op.Release when !controller && packet.Id <= serial:
+                    if (packet.Id != active) return;
                     active = 0;
+                    route = null;
                     input.Release();
                     Changed?.Invoke(false);
                     break;
@@ -319,6 +361,7 @@ internal sealed class Link(bool controller, IInput input) : IDisposable
             if (closed) return;
             closed = true;
             active = pending = 0;
+            route = null;
             if (!controller) input.Release();
             output.Writer.TryComplete();
             stop.Cancel();

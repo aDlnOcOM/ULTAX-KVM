@@ -12,14 +12,14 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
-namespace Axis;
+namespace Ultax;
 
 public partial class MainWindow : Window
 {
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
 
-    private enum View { Home, Connection, Options, Help }
+    private enum View { Home, Connection, Options, Help, Edges }
     private View current;
     private IPAddress[] addresses;
     private int selectedIp;
@@ -39,7 +39,7 @@ public partial class MainWindow : Window
     private int key = 8;
     private double speed = 1;
     private static readonly string SettingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "AxisKVM", "settings.txt");
+        "ULTAXKVM", "settings.txt");
     private readonly DispatcherTimer check = new() { Interval = TimeSpan.FromMilliseconds(350) };
 
     public MainWindow() : this(false) { }
@@ -48,10 +48,12 @@ public partial class MainWindow : Window
         InitializeComponent();
         HomeNav.TabIndex = 0;
         ConnectNav.TabIndex = 1;
-        OptionsNav.TabIndex = 2;
-        HelpNav.TabIndex = 3;
-        Action.TabIndex = 4;
-        OtherMonitor.TabIndex = 5;
+        EdgesNav.TabIndex = 2;
+        OptionsNav.TabIndex = 3;
+        HelpNav.TabIndex = 4;
+        Action.TabIndex = 5;
+        EdgeLink.TabIndex = 6;
+        OtherMonitor.TabIndex = 7;
         addresses = preview ? [IPAddress.Parse("192.168.1.24")] : Lan.Addresses();
         if (!preview) LoadOptions();
         LocalName.Text = preview ? "DESKTOP-A" : Environment.MachineName;
@@ -77,16 +79,19 @@ public partial class MainWindow : Window
         StateChanged += (_,_) => Root.Margin = WindowState == WindowState.Maximized ? new Thickness(6) : new Thickness(0);
         check.Tick += (_,_) =>
         {
-            if (link != null && DesktopInput.AxisDesktopReady() == 0) Cancel("Рабочий стол недоступен. Подключитесь заново.");
-            if (DesktopInput.NeedsCleanup && DesktopInput.AxisDesktopReady() != 0) new DesktopInput().Release();
+            if (link != null && DesktopInput.UltaxDesktopReady() == 0) Cancel("Рабочий стол недоступен. Подключитесь заново.");
+            if (DesktopInput.NeedsCleanup && DesktopInput.UltaxDesktopReady() != 0) new DesktopInput().Release();
         };
+        watchEdge.Tick += WatchEdge;
         check.Start();
         SystemEvents.SessionSwitch += SessionChanged;
+        SystemEvents.DisplaySettingsChanged += DisplayChanged;
         SystemEvents.PowerModeChanged += PowerChanged;
         Closing += (_,_) =>
         {
             exiting = true;
             SystemEvents.SessionSwitch -= SessionChanged;
+            SystemEvents.DisplaySettingsChanged -= DisplayChanged;
             SystemEvents.PowerModeChanged -= PowerChanged;
             check.Stop();
             Cancel("");
@@ -96,6 +101,17 @@ public partial class MainWindow : Window
 
     private void SessionChanged(object sender, SessionSwitchEventArgs e) =>
         Dispatcher.InvokeAsync(() => Cancel("Сеанс Windows изменился."));
+    private void DisplayChanged(object? sender, EventArgs e) => Dispatcher.InvokeAsync(() =>
+    {
+        if (exiting) return;
+        if (link?.Current.Route != null || control != null)
+            Cancel("Конфигурация экрана изменилась. Подключитесь заново.");
+        else
+        {
+            RefreshEdgeTimer();
+            if (current == View.Edges) Switch(current);
+        }
+    });
     private void PowerChanged(object sender, PowerModeChangedEventArgs e)
     {
         if (e.Mode == PowerModes.Suspend) Dispatcher.InvokeAsync(() => Cancel("Переход в спящий режим."));
@@ -105,11 +121,20 @@ public partial class MainWindow : Window
     {
         try
         {
-            if (!File.Exists(SettingsFile)) return;
-            string[] settings = File.ReadAllLines(SettingsFile);
-            if (settings.Length != 2) return;
+            bool migrate = !File.Exists(SettingsFile);
+            var source = migrate ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "AxisKVM", "settings.txt") : SettingsFile;
+            if (!File.Exists(source)) return;
+            string[] settings = File.ReadAllLines(source);
+            if (settings.Length < 2) return;
             if (int.TryParse(settings[0], out int k) && k is >= 6 and <= 10) key = k;
             if (int.TryParse(settings[1], out int s) && s is >= 25 and <= 200) speed = s / 100.0;
+            if (!migrate && settings.Length == 4 && Enum.TryParse<Edge>(settings[2], out var side)
+                && Enum.IsDefined(side) && int.TryParse(settings[3], out var dwell) && Crossing.ValidDelay(dwell))
+            {
+                edge = side;
+                edgeDelay = dwell;
+            }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { status = "Не удалось прочитать настройки."; }
     }
@@ -119,7 +144,8 @@ public partial class MainWindow : Window
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)!);
-            File.WriteAllLines(SettingsFile, [key.ToString(), ((int)Math.Round(speed * 100)).ToString()]);
+            File.WriteAllLines(SettingsFile, [key.ToString(), ((int)Math.Round(speed * 100)).ToString(),
+                edge.ToString(), edgeDelay.ToString()]);
             Footer.Text = "Настройки сохранены на этом ПК";
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Footer.Text = "Настройки действуют только до выхода."; }
@@ -151,6 +177,7 @@ public partial class MainWindow : Window
     private void HomeClick(object sender, RoutedEventArgs e) => Switch(View.Home);
     private void ConnectClick(object sender, RoutedEventArgs e) => Switch(View.Connection);
     private void OptionsClick(object sender, RoutedEventArgs e) => Switch(View.Options);
+    private void EdgesClick(object sender, RoutedEventArgs e) => Switch(View.Edges);
     private void HelpClick(object sender, RoutedEventArgs e) => Switch(View.Help);
     private void CopyIp(object sender, RoutedEventArgs e)
     {
@@ -168,12 +195,12 @@ public partial class MainWindow : Window
     private void Switch(View next)
     {
         current = next;
-        var pages = new[] {HomeNav, ConnectNav, OptionsNav, HelpNav};
+        var pages = new[] {HomeNav, ConnectNav, OptionsNav, HelpNav, EdgesNav};
         for (int i = 0; i < pages.Length; ++i) pages[i].Tag = (int)next == i ? "Current" : null;
         PageTitle.Text = next switch
         {
             View.Connection => "Подключение", View.Options => "Управление",
-            View.Help => "Справка", _ => "Рабочее место"
+            View.Help => "Справка", View.Edges => "Расположение экранов", _ => "Рабочее место"
         };
         bool home = next == View.Home;
         bool connected = link != null;
@@ -188,9 +215,10 @@ public partial class MainWindow : Window
         Ip.Text = address;
         ShortcutText.Text = "F" + key;
         bool receiving = connected && !controller;
+        UpdateDiagram(receiving);
         ShortcutAction.Text = receiving ? "Отключить ПК" : "Переключить ПК";
         ReturnKey.Text = receiving ? "Alt + F4" : "Esc";
-        ReturnAction.Text = receiving ? "Закрыть окно Axis KVM" : "Вернуть управление";
+        ReturnAction.Text = receiving ? "Закрыть окно ULTAX KVM" : "Вернуть управление";
         RightMonitor.Number = connected ? 2 : 0;
         RightMonitor.InvalidateVisual();
         Wire.Linked = connected;
@@ -204,10 +232,12 @@ public partial class MainWindow : Window
             status.Length > 0 ? status : "Ввод на этом ПК";
         SecureText.Text = connected ? $"Защищено  ·  {protocol}" : "Нет соединения";
         selectedOption = null;
+        selectedSide = selectedDelay = null;
         Body.Children.Clear();
         Page.ScrollToTop();
         if (next == View.Connection) RenderConnection();
         if (next == View.Options) RenderOptions();
+        if (next == View.Edges) RenderEdges();
         if (next == View.Help) RenderHelp();
     }
 
@@ -405,11 +435,13 @@ public partial class MainWindow : Window
             protocol = stream.SslProtocol == SslProtocols.Tls13 ? "TLS 1.3" : "TLS 1.2";
             using var session = new Link(initiating, new DesktopInput());
             link = session;
+            ConnectEdges(session);
             session.Changed += on => Dispatcher.InvokeAsync(() =>
             {
                 if (link != session || session.Active != on) return;
                 if (on && initiating) control?.Granted(peerName);
                 if (!initiating) ShowWarning(on);
+                RefreshEdgeTimer();
                 Switch(current);
             });
             Switch(initiating ? View.Home : View.Connection);
@@ -442,6 +474,7 @@ public partial class MainWindow : Window
         connecting = null;
         var session = link;
         link = null;
+        RefreshEdgeTimer();
         approval?.TrySetCanceled();
         approval = null;
         code = null;
@@ -466,7 +499,7 @@ public partial class MainWindow : Window
         var row = new StackPanel {Orientation = Orientation.Horizontal, Margin = new(12,6,0,6)};
         row.Children.Add(new TextBlock {Text = "Ввод от " + peerName, Margin = new(0,0,12,0)});
         AddButton(row, "Отключить", () => Cancel("Ввод остановлен."), true);
-        warning = new Window {Title = "Axis KVM", Content = row, ShowInTaskbar = false, WindowStyle = WindowStyle.None,
+        warning = new Window {Title = "ULTAX KVM", Content = row, ShowInTaskbar = false, WindowStyle = WindowStyle.None,
             Background = Paint.B("#191C21"), Foreground = Brushes.White, FontFamily = FontFamily,
             ResizeMode = ResizeMode.NoResize, Topmost = true, ShowActivated = false,
             SizeToContent = SizeToContent.WidthAndHeight, Left = SystemParameters.WorkArea.Left + 8, Top = SystemParameters.WorkArea.Top + 8};
@@ -479,26 +512,37 @@ public partial class MainWindow : Window
         warning.Show();
     }
 
-    private async Task StartControl()
+    private async Task StartControl(Crossing? passage = null)
     {
         var session = link;
         if (starting || session is not { Controller: true } || control != null) return;
         starting = true;
         try
         {
+            ClosePrompt();
+            if (passage != null && !DesktopEdge.Free) return;
             for (int i = 0; i < 30 && DesktopInput.ModifiersHeld(); ++i) await Task.Delay(40);
             if (link != session) return;
             if (DesktopInput.ModifiersHeld()) { Footer.Text = "Отпустите клавиши и повторите переключение."; return; }
-            var capture = new ControlWindow(session,peerName,speed);
+            var capture = new ControlWindow(session,peerName,speed,passage);
             control = capture;
+            RefreshEdgeTimer();
             capture.Closed += (_,_) =>
             {
                 control = null;
-                if (link == session) Footer.Text = "Ввод на этом ПК";
+                if (link != session) return;
+                Footer.Text = "Ввод на этом ПК";
+                RefreshEdgeTimer();
+                if (capture.FocusDenied)
+                {
+                    Footer.Text = $"Windows не передала фокус. Нажмите Ctrl + Alt + F{key}.";
+                    if (passage is Crossing denied) ShowPrompt(session, denied);
+                }
+                else if (passage is Crossing crossing && capture.RequestId != 0)
+                    DesktopEdge.Place(crossing.Side, capture.ReturnOffset);
             };
             capture.Show();
             if (capture.IsVisible) capture.Activate();
-            else Footer.Text = "Окно управления не получило фокус. Повторите попытку.";
         }
         finally { starting = false; }
     }
@@ -512,22 +556,29 @@ public partial class MainWindow : Window
             connecting = new();
             Switch(View.Connection);
         }
-        else if (page == 5)
+        else if (page == 5 || page >= 7)
         {
-            controller = true;
-            link = new Link(true, new DesktopInput());
+            edge = page switch { 7 => Edge.Top, 8 => Edge.Bottom, 9 => Edge.Left, _ => Edge.Right };
+            controller = page != 10;
+            link = new Link(controller, new DesktopInput());
             peerName = "LAPTOP-B";
             protocol = "TLS 1.3";
             Switch(View.Home);
+        }
+        else if (page == 6)
+        {
+            edge = Edge.Right;
+            Switch(View.Edges);
         }
         else Switch((View)page);
     }
 
     private void RenderHelp()
     {
-        Section("1. Подготовьте второй ПК", "Запустите Axis KVM на обоих ПК в одной локальной сети. На втором ПК откройте «Подключение». Выберите «Принимать управление».");
+        Section("1. Подготовьте второй ПК", "Запустите ULTAX KVM на обоих ПК в одной локальной сети. На втором ПК откройте «Подключение». Выберите «Принимать управление».");
         Section("2. Подключитесь с этого ПК", "Введите IP-адрес второго ПК. Сверьте все пять групп кода на двух экранах. Подтвердите совпадение на обоих ПК.");
         Section("3. Передайте ввод", $"Нажмите «Управлять ПК» или Ctrl + Alt + F{key}. Дождитесь надписи «Управление на…». Нажмите Esc для возврата. Приложение не передаёт изображение и звук.");
+        Section("4. Включите переход через край", "На управляющем ПК откройте «Экраны». Выберите сторону второго ПК. Задержите курсор у этого края. Для возврата используйте противоположный край второго экрана или Esc.");
         Section("Если соединения нет", $"Проверьте выбранный адрес и доступность TCP-порта {Lan.Port} в частной сети. Проверьте разрешение приложения в брандмауэре Windows. Для новой попытки запустите приём заново.");
     }
 }

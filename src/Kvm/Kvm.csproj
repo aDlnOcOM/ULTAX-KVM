@@ -6,11 +6,13 @@
     <TargetPlatformDisplayName>Windows</TargetPlatformDisplayName>
     <UseWPF>true</UseWPF>
     <PlatformTarget>x64</PlatformTarget>
-    <Version>0.0.1</Version>
-    <AssemblyName>AxisKVM</AssemblyName>
-    <RootNamespace>Axis</RootNamespace>
+    <Version>0.0.2</Version>
+    <AssemblyName>ULTAXKVM</AssemblyName>
+    <Product>ULTAX KVM</Product>
+    <AssemblyTitle>ULTAX KVM</AssemblyTitle>
+    <RootNamespace>Ultax</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>Axis.ico</ApplicationIcon>
+    <ApplicationIcon>Ultax.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

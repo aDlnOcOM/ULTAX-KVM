@@ -1,7 +1,7 @@
 using System.Windows;
 using System.Windows.Media;
 
-namespace Axis;
+namespace Ultax;
 
 internal static class Paint
 {
@@ -31,6 +31,7 @@ internal sealed class GridPaper : FrameworkElement
 internal sealed class Cable : FrameworkElement
 {
     internal bool Linked { get; set; }
+    internal bool Vertical { get; set; }
     protected override void OnRender(DrawingContext dc)
     {
         double w = ActualWidth, x = w / 2;
@@ -38,6 +39,11 @@ internal sealed class Cable : FrameworkElement
         double y = ActualHeight/2 - 13.5 * scale;
         var line = Paint.P(Linked ? "#EEC379" : "#68707E", 1.3);
         if (!Linked) line.DashStyle = new DashStyle([3, 3], 0);
+        if (Vertical)
+        {
+            dc.DrawLine(line, new(x,ActualHeight*.25), new(x,ActualHeight*.75));
+            return;
+        }
         dc.DrawLine(line, new(.2*w, y), new(.8*w, y));
         dc.DrawRoundedRectangle(Paint.B("#1B2027"), Paint.P(Linked ? "#EEC379" : "#464F5D"), new(x-17,y-17,34,34), 5, 5);
         var arrow = Paint.P(Linked ? "#EEC379" : "#B8C0CC", 1.5);

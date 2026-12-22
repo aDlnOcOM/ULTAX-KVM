@@ -3,13 +3,20 @@ using System.Net.Sockets;
 using System.IO;
 using System.Security.Authentication;
 
-namespace Axis;
+namespace Ultax;
 
 internal static class SelfTest
 {
     private sealed class FakeInput : IInput
     {
         public volatile bool Down;
+        public volatile bool AllowEdge = true;
+        public Crossing? LastEntry;
+        public bool Enter(Crossing crossing)
+        {
+            LastEntry = crossing;
+            return AllowEdge;
+        }
         public int Count;
         public void Release() => Down = false;
         public bool Apply(Frame f)
@@ -31,9 +38,87 @@ internal static class SelfTest
         while (!condition()) await Task.Delay(10, ct);
     }
 
+    private static void CheckEdges()
+    {
+        var middle = new ScreenPoint(1920, 1080, 900, 540);
+        var right = middle with { X = 1919 };
+        var corner = right with { Y = 10 };
+        var gate = new EdgeGate();
+        int? Sample(ScreenPoint p, long now) => gate.Sample(p, Edge.Right, 200, now);
+        Verify(Sample(right, 0) == null && Sample(right, 1000) == null, "switch requires leaving the edge first");
+        Sample(middle, 1100);
+        Verify(Sample(corner, 1200) == null && Sample(corner, 2000) == null, "corner protection");
+        Sample(right, 2010);
+        Sample(right with { X = 1918 }, 2200);
+        Verify(Sample(right, 2300) == null && Sample(right, 2499) == null &&
+            Sample(right, 2500) == right.Fraction(Edge.Right), "uninterrupted dwell threshold");
+        Verify(Sample(right, 3000) == null && Sample(right, 3600) == null, "no repeated handoff at the edge");
+        Sample(middle, 4000);
+        Sample(right, 4010);
+        var rotated = new ScreenPoint(1080, 1920, 1079, 540);
+        Verify(Sample(rotated, 4400) == null && Sample(rotated, 5000) == null, "screen change resets dwell");
+        foreach (Edge side in new[] { Edge.Left, Edge.Right, Edge.Top, Edge.Bottom })
+        {
+            var p = side switch
+            {
+                Edge.Left => middle with { X = 0 }, Edge.Right => right,
+                Edge.Top => middle with { Y = 0 }, _ => middle with { Y = 1079 }
+            };
+            var route = new Crossing(side, 350, p.Fraction(side));
+            var (x, y) = rotated.Landing(route.Reverse, route.Offset);
+            var landed = rotated with { X = x, Y = y };
+            var back = middle.Landing(side, landed.Fraction(route.Reverse));
+            var returned = middle with { X = back.X, Y = back.Y };
+            Verify(landed.Distance(route.Reverse) == 24 && returned.Distance(side) == 24 &&
+                Math.Abs(returned.Along(side) - p.Along(side)) <= 1 &&
+                Crossing.Read(route.Request(17)) == route, "mapped return through " + side);
+        }
+        bool invalid = false;
+        try { Crossing.Read(new Frame(Op.Request, 3, (200 << 8) | 9, 65536)); }
+        catch (InvalidDataException) { invalid = true; }
+        Verify(invalid, "malformed edge packet rejected");
+        using var sender = new Link(true, new FakeInput());
+        var first = sender.Request(new Crossing(Edge.Bottom, 200, 30000));
+        sender.Return();
+        var next = sender.Request(new Crossing(Edge.Top, 200, 30000));
+        sender.Receive(new(Op.Grant, next));
+        bool oldReturn = false;
+        sender.ReturnOffered += (_,_) => oldReturn = true;
+        sender.Receive(new(Op.ReturnEdge, first, 0, 10000));
+        Verify(!oldReturn && sender.Current.Id == next, "stale edge return ignored");
+    }
+
+    private static async Task CheckRoundTrips(Link source, Link target, FakeInput sink, CancellationToken ct)
+    {
+        var rejection = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.Declined += id => rejection.TrySetResult(id);
+        sink.AllowEdge = false;
+        int denied = source.Request(new Crossing(Edge.Top, 100, 9999));
+        Verify(await rejection.Task.WaitAsync(ct) == denied && !source.Active && !target.Active,
+            "busy receiver declines without losing the session");
+        sink.AllowEdge = true;
+        var returned = System.Threading.Channels.Channel.CreateUnbounded<(int, int)>();
+        source.ReturnOffered += (id, offset) => returned.Writer.TryWrite((id, offset));
+        for (int i = 0; i < 100; i++)
+        {
+            var crossing = new Crossing((Edge)(1 + i % 4), 200, 3000 + i * 500);
+            int id = source.Request(crossing);
+            await Until(() => source.Active, ct);
+            if (target.Current != (id, crossing) || sink.LastEntry != crossing)
+                throw new InvalidOperationException("Wrong destination for grant " + id);
+            target.OfferReturn(id, 65535 - crossing.Offset);
+            var offer = await returned.Reader.ReadAsync(ct);
+            if (offer != (id, 65535 - crossing.Offset)) throw new InvalidDataException();
+            source.Return();
+            // The next grant is ordered after Release on the same TLS stream.
+        }
+        await Until(() => !target.Active, ct);
+        Verify(!source.Active && !sink.Down, "100 TLS edge round trips on four sides, simulated input");
+    }
+
     private static async Task Session(bool approve, bool silent = false)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -85,6 +170,7 @@ internal static class SelfTest
         source.Return();
         await Until(() => !target.Active, ct);
         Verify(!sink.Down, "release on return");
+        await CheckRoundTrips(source, target, sink, ct);
         source.Request();
         await Until(() => source.Active, ct);
         source.Send(Op.Button, 1, 1);
@@ -99,12 +185,13 @@ internal static class SelfTest
 
     internal static async Task Run()
     {
-        Verify(DesktopInput.AxisValidate(Op.Key, 30, 1) == 1 &&
-               DesktopInput.AxisValidate(Op.Key, 1, 1) == 0 &&
-               DesktopInput.AxisValidate(Op.Key, 0x15B, 1) == 0 &&
-               DesktopInput.AxisValidate(Op.Move, -8193, 0) == 0 &&
-               DesktopInput.AxisValidate(Op.Button, 5, 1) == 0 &&
-               DesktopInput.AxisValidate(Op.Wheel, 0, -120) == 1, "native input validation");
+        CheckEdges();
+        Verify(DesktopInput.UltaxValidate(Op.Key, 30, 1) == 1 &&
+               DesktopInput.UltaxValidate(Op.Key, 1, 1) == 0 &&
+               DesktopInput.UltaxValidate(Op.Key, 0x15B, 1) == 0 &&
+               DesktopInput.UltaxValidate(Op.Move, -8193, 0) == 0 &&
+               DesktopInput.UltaxValidate(Op.Button, 5, 1) == 0 &&
+               DesktopInput.UltaxValidate(Op.Wheel, 0, -120) == 1, "native input validation");
         Verify(Lan.Private(IPAddress.Parse("192.168.1.10")) && !Lan.Private(IPAddress.Parse("8.8.8.8")), "private LAN only");
         var f = new Frame(Op.Move, 37, -401, 563);
         var data = new byte[Frame.Length];

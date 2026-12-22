@@ -1,4 +1,4 @@
-// Axis KVM. Input is received only after interactive pairing and a live grant.
+// ULTAX KVM. Input is received only after interactive pairing and a live grant.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -70,12 +70,20 @@ bool apply(int kind, int x, int y) {
 } // namespace
 
 #define API extern "C" __declspec(dllexport) int
-API AxisValidate(int kind, int x, int y) { return valid(kind, x, y); }
+API UltaxValidate(int kind, int x, int y) { return valid(kind, x, y); }
+
+// Called only when a handoff is imminent. No key identities leave this check.
+API UltaxBusy() {
+    for (int vk = 1; vk <= 0xFE; ++vk) {
+        if (GetAsyncKeyState(vk) < 0) return true;
+    }
+    return false;
+}
 
 // One caller at a time. Session stop serializes input and release via the same lock.
-API AxisApply(int kind, int x, int y) { return apply(kind, x, y); }
+API UltaxApply(int kind, int x, int y) { return apply(kind, x, y); }
 
-API AxisEnd() {
+API UltaxEnd() {
     bool ok = true;
     for (int i = 0; i < static_cast<int>(held_buttons.size()); ++i)
         if (held_buttons[i] && !apply(11, i, 0)) ok = false;
@@ -84,7 +92,7 @@ API AxisEnd() {
     return ok;
 }
 
-API AxisDesktopReady() {
+API UltaxDesktopReady() {
     const auto desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
     if (!desktop) return false;
     wchar_t name[128]{};
@@ -96,12 +104,12 @@ API AxisDesktopReady() {
 }
 
 // Register only the mouse, only in the foreground. No global keyboard hooks.
-API AxisWatchMouse(HWND target) {
+API UltaxWatchMouse(HWND target) {
     RAWINPUTDEVICE device{1, 2, target ? 0UL : RIDEV_REMOVE, target};
     return RegisterRawInputDevices(&device, 1, sizeof(device));
 }
 
-API AxisReadMouse(HRAWINPUT message, MouseSample* sample) {
+API UltaxReadMouse(HRAWINPUT message, MouseSample* sample) {
     RAWINPUT raw{};
     UINT size = sizeof(raw);
     if (!sample || GetRawInputData(message, RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) == UINT(-1)

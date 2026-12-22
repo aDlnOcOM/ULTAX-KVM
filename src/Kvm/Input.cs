@@ -5,18 +5,18 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 
-namespace Axis;
+namespace Ultax;
 
 internal sealed class DesktopInput : IInput
 {
     [StructLayout(LayoutKind.Sequential)]
     internal struct MouseSample { internal int X, Y, Buttons, Wheel; }
-    [DllImport("AxisInput.dll")] internal static extern int AxisValidate(Op kind, int x, int y);
-    [DllImport("AxisInput.dll")] private static extern int AxisApply(Op kind, int x, int y);
-    [DllImport("AxisInput.dll")] private static extern int AxisEnd();
-    [DllImport("AxisInput.dll")] internal static extern int AxisDesktopReady();
-    [DllImport("AxisInput.dll")] internal static extern int AxisWatchMouse(nint hwnd);
-    [DllImport("AxisInput.dll")] internal static extern int AxisReadMouse(nint input, out MouseSample sample);
+    [DllImport("UltaxInput.dll")] internal static extern int UltaxValidate(Op kind, int x, int y);
+    [DllImport("UltaxInput.dll")] private static extern int UltaxApply(Op kind, int x, int y);
+    [DllImport("UltaxInput.dll")] private static extern int UltaxEnd();
+    [DllImport("UltaxInput.dll")] internal static extern int UltaxDesktopReady();
+    [DllImport("UltaxInput.dll")] internal static extern int UltaxWatchMouse(nint hwnd);
+    [DllImport("UltaxInput.dll")] internal static extern int UltaxReadMouse(nint input, out MouseSample sample);
     [DllImport("user32.dll")] internal static extern bool RegisterHotKey(nint hwnd, int id, uint modifiers, uint key);
     [DllImport("user32.dll")] internal static extern bool UnregisterHotKey(nint hwnd, int id);
     [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
@@ -25,8 +25,9 @@ internal sealed class DesktopInput : IInput
         new[] {16, 17, 18, 91, 92, 1, 2, 4}.Any(key => GetAsyncKeyState(key) < 0);
 
     internal static bool NeedsCleanup { get; private set; }
-    public bool Apply(Frame f) => AxisApply(f.Kind, f.X, f.Y) != 0;
-    public void Release() => NeedsCleanup = AxisEnd() == 0;
+    public bool Enter(Crossing crossing) => DesktopEdge.Free && DesktopEdge.Place(crossing.Reverse, crossing.Offset);
+    public bool Apply(Frame f) => UltaxApply(f.Kind, f.X, f.Y) != 0;
+    public void Release() => NeedsCleanup = UltaxEnd() == 0;
 }
 
 // A normal foreground window owns the controller's keyboard messages.
@@ -41,11 +42,14 @@ internal sealed class ControlWindow : Window
     private double remainderX, remainderY;
     private int? lastX, lastY;
     private bool closing;
-    internal ControlWindow(Link session, string peer, double factor)
+    internal int RequestId { get; private set; }
+    internal bool FocusDenied { get; private set; }
+    internal int ReturnOffset { get; private set; }
+    internal ControlWindow(Link session, string peer, double factor, Crossing? crossing)
     {
         link = session;
         speed = factor;
-        Title = "Axis KVM — " + peer;
+        Title = "ULTAX KVM — " + peer;
         Icon = (ImageSource)FindResource("Logo");
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
@@ -60,7 +64,30 @@ internal sealed class ControlWindow : Window
         stack.Children.Add(message);
         stack.Children.Add(new TextBlock {Text = "Нажмите Esc, чтобы вернуться на этот ПК",
             Margin = new(0,14,0,0), FontSize = 17, Foreground = Paint.B("#C1C7D2"), TextAlignment = TextAlignment.Center});
-        Content = stack;
+        if (crossing is Crossing passage)
+        {
+            ReturnOffset = passage.Offset;
+            // The desktop remains visible. Only this foreground window receives input.
+            AllowsTransparency = true;
+            WindowState = WindowState.Normal;
+            Left = Top = 0;
+            Width = SystemParameters.PrimaryScreenWidth;
+            Height = SystemParameters.PrimaryScreenHeight;
+            Background = Paint.B("#01000000");
+            Topmost = true;
+            message.FontSize = 14;
+            var strip = new StackPanel { Orientation = Orientation.Horizontal };
+            strip.Children.Add(new Image { Source = Icon, Width = 20, Margin = new(0,0,10,0) });
+            stack.Children.Remove(message);
+            strip.Children.Add(message);
+            strip.Children.Add(new TextBlock { Text = "Esc  ·  Вернуться", Foreground = Paint.B("#F2C681"),
+                FontSize = 14, Margin = new(20,0,0,0) });
+            Content = new Border { Background = Paint.B("#15181D"), BorderBrush = Paint.B("#F2C681"),
+                BorderThickness = new(1), CornerRadius = new(4), VerticalAlignment = VerticalAlignment.Top,
+                HorizontalAlignment = HorizontalAlignment.Center, Margin = new(0,12,0,0), Padding = new(16,11,16,11),
+                Child = strip };
+        }
+        else Content = stack;
         SourceInitialized += (_,_) =>
         {
             hwnd = new WindowInteropHelper(this).Handle;
@@ -68,26 +95,43 @@ internal sealed class ControlWindow : Window
         };
         Loaded += (_,_) =>
         {
-            if (!IsActive || DesktopInput.AxisWatchMouse(hwnd) == 0) { Close(); return; }
-            link.Request();
+            if (!IsActive || hwnd != DesktopInput.GetForegroundWindow())
+            {
+                FocusDenied = true;
+                Close();
+                return;
+            }
+            if (crossing != null && !DesktopEdge.Free || DesktopInput.UltaxWatchMouse(hwnd) == 0)
+            {
+                Close();
+                return;
+            }
+            RequestId = link.Request(crossing);
+            if (RequestId == 0) Close();
         };
         Deactivated += (_,_) => { if (IsVisible && !closing) Close(); };
         Closing += (_,_) =>
         {
             closing = true;
-            DesktopInput.AxisWatchMouse(0);
+            DesktopInput.UltaxWatchMouse(0);
             link.Return();
         };
     }
 
     internal void Granted(string peer) => message.Text = "Управление на " + peer;
 
+    internal void ReturnAt(int offset)
+    {
+        ReturnOffset = offset;
+        Close();
+    }
+
     private nint WindowMessage(nint window, int id, nint w, nint l, ref bool handled)
     {
         if (!IsActive || !IsVisible || window != DesktopInput.GetForegroundWindow()) return 0;
         if (id == 0xFF && w == 0 && link.Active)
         {
-            int mode = DesktopInput.AxisReadMouse(l, out var m);
+            int mode = DesktopInput.UltaxReadMouse(l, out var m);
             if (mode == 0) return 0;
             if (mode == 2)
             {
@@ -121,7 +165,7 @@ internal sealed class ControlWindow : Window
         }
         if (w == 91 || w == 92 || (w == 9 && (l.ToInt64() & (1L << 29)) != 0)) return 0;
         int scan = (int)((l.ToInt64() >> 16) & 511);
-        if (DesktopInput.AxisValidate(Op.Key, scan, down ? 1 : 0) == 0) return 0;
+        if (DesktopInput.UltaxValidate(Op.Key, scan, down ? 1 : 0) == 0) return 0;
         handled = true;
         if (!link.Active) return 0;
         if (down) keys.Add(scan);

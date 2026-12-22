@@ -1,7 +1,7 @@
-<Window x:Class="Axis.MainWindow"
+<Window x:Class="Ultax.MainWindow"
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:Axis"
-  Title="Axis KVM" Icon="{StaticResource Logo}" Width="1120" Height="744" MinWidth="952" MinHeight="628"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:Ultax"
+  Title="ULTAX KVM" Icon="{StaticResource Logo}" Width="1120" Height="744" MinWidth="952" MinHeight="628"
   WindowStartupLocation="CenterScreen" Style="{StaticResource {x:Type Window}}" WindowStyle="None"
   Background="#0E1013" TextOptions.TextFormattingMode="Ideal">
   <WindowChrome.WindowChrome>
@@ -22,8 +22,8 @@
           </StackPanel>
           <StackPanel Orientation="Horizontal" Margin="21,0,0,0">
             <Image Width="25" Source="{StaticResource Logo}"/>
-            <TextBlock Margin="10,0,0,0" FontWeight="Bold" FontSize="16">Axis <Run Foreground="#BCC2CC" FontWeight="Medium">KVM</Run></TextBlock>
-            <TextBlock Margin="12,1,0,0" FontSize="12" Foreground="{StaticResource Muted}">v0.0.1</TextBlock>
+            <TextBlock Margin="10,0,0,0" FontWeight="Bold" FontSize="16">ULTAX <Run Foreground="#BCC2CC" FontWeight="Medium">KVM</Run></TextBlock>
+            <TextBlock Margin="12,1,0,0" FontSize="12" Foreground="{StaticResource Muted}">v0.0.2</TextBlock>
           </StackPanel>
         </DockPanel>
       </Border>
@@ -50,6 +50,12 @@
                 <StackPanel Orientation="Horizontal">
                   <Path Style="{StaticResource Icon}" Data="M1,6 H17 M13,2 L17,6 L13,10 M19,14 H3 M7,10 L3,14 L7,18"/>
                   <TextBlock Margin="13,0,0,0">Подключение</TextBlock>
+                </StackPanel>
+              </Button>
+              <Button x:Name="EdgesNav" Style="{StaticResource Navigation}" Click="EdgesClick" AutomationProperties.Name="Экраны">
+                <StackPanel Orientation="Horizontal">
+                  <Path Style="{StaticResource Icon}" Data="M1,3 H14 V7 M7,13 H1 V3 M5,13 V16 M2,16 H7 M10,9 H19 V16 H10 Z M14.5,16 V18 M12,18 H17"/>
+                  <TextBlock Margin="13,0,0,0">Экраны</TextBlock>
                 </StackPanel>
               </Button>
               <Button x:Name="OptionsNav" Style="{StaticResource Navigation}" Click="OptionsClick" AutomationProperties.Name="Управление">
@@ -83,9 +89,11 @@
                       <TextBlock x:Name="ModeText" FontSize="12" FontWeight="Medium" Foreground="{StaticResource Good}">Локальный режим</TextBlock>
                     </StackPanel>
                   </Border>
-                  <TextBlock Style="{StaticResource Title}">Схема устройств</TextBlock>
+                  <TextBlock DockPanel.Dock="Left" Style="{StaticResource Title}">Схема устройств</TextBlock>
+                  <Button x:Name="EdgeLink" Style="{StaticResource Quiet}" HorizontalAlignment="Left"
+                      Margin="12,-3,0,-3" FontSize="12" Click="EdgesClick" Padding="9,5"/>
                 </DockPanel>
-                <Grid Margin="35,49,35,6" MaxWidth="697" MaxHeight="264">
+                <Grid x:Name="MonitorGrid" Margin="35,49,35,6" MaxWidth="697" MaxHeight="264">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="40*"/><ColumnDefinition Width="20*"/><ColumnDefinition Width="40*"/></Grid.ColumnDefinitions>
                   <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="64"/></Grid.RowDefinitions>
                   <local:Cable x:Name="Wire" Grid.ColumnSpan="3" Margin="0,5,0,1" IsHitTestVisible="False"/>
@@ -93,11 +101,11 @@
                   <Button x:Name="OtherMonitor" Grid.Column="2" Click="ActionClick" Style="{StaticResource Quiet}" Padding="0" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" AutomationProperties.Name="Добавить компьютер">
                     <local:MonitorArt x:Name="RightMonitor" MaxWidth="244" Margin="0,5,0,1"/>
                   </Button>
-                  <StackPanel Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,3,0,0">
+                  <StackPanel x:Name="LocalCaption" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,3,0,0">
                     <TextBlock x:Name="LocalName" TextAlignment="Center" FontSize="16" FontWeight="SemiBold"/>
                     <TextBlock Style="{StaticResource Caption}" TextAlignment="Center" Margin="0,5,0,0">Этот компьютер</TextBlock>
                   </StackPanel>
-                  <StackPanel Grid.Column="2" Grid.Row="1" VerticalAlignment="Top" Margin="0,3,0,0">
+                  <StackPanel x:Name="PeerCaption" Grid.Column="2" Grid.Row="1" VerticalAlignment="Top" Margin="0,3,0,0">
                     <TextBlock x:Name="PeerName" TextAlignment="Center" FontSize="16" FontWeight="Medium" Foreground="#D3D8E1">Второй компьютер</TextBlock>
                     <TextBlock x:Name="PeerInfo" Style="{StaticResource Caption}" TextAlignment="Center" Margin="0,5,0,0">Не подключён</TextBlock>
                   </StackPanel>

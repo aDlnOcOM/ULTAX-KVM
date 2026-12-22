@@ -6,7 +6,7 @@ $env:DOTNET_NOLOGO = '1'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
 $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = '0'
-$output = Join-Path $PSScriptRoot 'dist\AxisKVM'
+$output = Join-Path $PSScriptRoot 'dist\ULTAXKVM'
 New-Item -ItemType Directory -Path $output, '.\out', '.\out\offline' -Force | Out-Null
 $tools = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vs = & $tools -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -18,17 +18,17 @@ $libs = Join-Path "$sdk\Lib" $kit.Name
 $env:INCLUDE = "$($vc.FullName)\include;$inc\shared;$inc\ucrt;$inc\um"
 $env:LIB = "$($vc.FullName)\lib\x64;$libs\ucrt\x64;$libs\um\x64"
 $compiler = Join-Path $vc.FullName 'bin\Hostx64\x64\cl.exe'
-& $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /EHsc /O2 /MT /LD /guard:cf /Foout\input.obj .\src\native\input.cpp user32.lib /link /DYNAMICBASE /NXCOMPAT /IMPLIB:out\AxisInput.lib "/OUT:$output\AxisInput.dll"
+& $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /EHsc /O2 /MT /LD /guard:cf /Foout\input.obj .\src\native\input.cpp user32.lib /link /DYNAMICBASE /NXCOMPAT /IMPLIB:out\UltaxInput.lib "/OUT:$output\UltaxInput.dll"
 if ($LASTEXITCODE) { throw 'Native build failed.' }
 dotnet publish .\src\Kvm\Kvm.csproj -c Release --no-self-contained -o $output --source .\out\offline -p:UseSharedCompilation=false
 if ($LASTEXITCODE) { throw 'WPF build failed.' }
 if ($Test) {
-    dotnet "$output\AxisKVM.dll" --self-test
+    dotnet "$output\ULTAXKVM.dll" --self-test
     if ($LASTEXITCODE) { throw 'Tests failed.' }
 }
 if ($Preview) {
-    dotnet "$output\AxisKVM.dll" --preview
+    dotnet "$output\ULTAXKVM.dll" --preview
     if ($LASTEXITCODE) { throw 'Rendering failed.' }
 }
-Copy-Item -LiteralPath '.\README.md' -Destination $output -Force
-Compress-Archive -Path $output -DestinationPath '.\dist\AxisKVM-0.0.1-win-x64.zip' -Force
+Copy-Item -LiteralPath '.\README.md', '.\LICENSE' -Destination $output -Force
+Compress-Archive -Path $output -DestinationPath '.\dist\ULTAXKVM-0.0.2-win-x64.zip' -Force
