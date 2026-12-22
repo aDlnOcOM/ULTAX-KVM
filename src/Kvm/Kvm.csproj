@@ -1,12 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <TargetPlatformMoniker>Windows,Version=7.0</TargetPlatformMoniker>
     <TargetPlatformDisplayName>Windows</TargetPlatformDisplayName>
     <UseWPF>true</UseWPF>
     <PlatformTarget>x64</PlatformTarget>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <AssemblyName>ULTAXKVM</AssemblyName>
     <Product>ULTAX KVM</Product>
     <AssemblyTitle>ULTAX KVM</AssemblyTitle>
@@ -24,4 +24,7 @@
     <Resource Include="Fonts\*.ttf" />
     <Content Include="Fonts\LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <Target Name="WriteReleaseManifest" AfterTargets="Publish" Condition="'$(ReleaseManifest)' != ''">
+    <WriteLinesToFile File="$(ReleaseManifest)" Lines="@(ResolvedFileToPublish->'%(RelativePath)')" Overwrite="true" />
+  </Target>
 </Project>

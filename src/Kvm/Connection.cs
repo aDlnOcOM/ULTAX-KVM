@@ -23,11 +23,40 @@ internal static class Lan
             b[0] == 172 && b[1] is >= 16 and <= 31 || b[0] == 169 && b[1] == 254;
     }
 
-    internal static IPAddress[] Addresses() => NetworkInterface.GetAllNetworkInterfaces()
-        .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
-        .OrderByDescending(n => n.GetIPProperties().GatewayAddresses.Count != 0)
-        .SelectMany(n => n.GetIPProperties().UnicastAddresses)
-        .Select(u => u.Address).Where(Private).Distinct().ToArray();
+    internal static IPAddress[] Addresses()
+    {
+        try
+        {
+            var adapters = NetworkInterface.GetAllNetworkInterfaces().Where(n =>
+                n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback);
+            return AvailableAddresses(adapters.Select(n => (Func<IPInterfaceProperties>)n.GetIPProperties));
+        }
+        catch (Exception ex) when (ex is NetworkInformationException or UnauthorizedAccessException)
+        {
+            // Keep the window and its Refresh button available while Windows resumes.
+            return [];
+        }
+    }
+
+    internal static IPAddress[] AvailableAddresses(IEnumerable<Func<IPInterfaceProperties>> adapters)
+    {
+        var addresses = new List<(bool Preferred, IPAddress Address)>();
+        foreach (var read in adapters)
+        {
+            try
+            {
+                var properties = read();
+                bool preferred = properties.GatewayAddresses.Count != 0;
+                foreach (var item in properties.UnicastAddresses)
+                    if (Private(item.Address)) addresses.Add((preferred, item.Address));
+            }
+            catch (Exception ex) when (ex is NetworkInformationException or UnauthorizedAccessException)
+            {
+                // A removable or VPN interface can disappear after enumeration.
+            }
+        }
+        return addresses.OrderByDescending(x => x.Preferred).Select(x => x.Address).Distinct().ToArray();
+    }
 
     internal static async Task<TcpClient> Open(IPAddress ip, bool controller, CancellationToken ct)
     {
@@ -76,7 +105,7 @@ internal static partial class Pairing
         using var cert = request.CreateSelfSigned(now.AddMinutes(-5), now.AddHours(24));
         // Schannel needs a user key container. No trust store changes or saved pairings.
         byte[] pfx = cert.Export(X509ContentType.Pfx);
-        try { return new X509Certificate2(pfx, (string?)null, X509KeyStorageFlags.UserKeySet); }
+        try { return X509CertificateLoader.LoadPkcs12(pfx, (string?)null, X509KeyStorageFlags.UserKeySet); }
         finally { CryptographicOperations.ZeroMemory(pfx); }
     }
 

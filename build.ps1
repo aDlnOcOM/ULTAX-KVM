@@ -1,4 +1,4 @@
-param([switch]$Test, [switch]$Preview, [switch]$ClipboardTest, [switch]$VideoTest)
+param([switch]$Test, [switch]$Preview, [switch]$ClipboardTest, [switch]$VideoTest, [switch]$Restore)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $env:DOTNET_CLI_HOME = Join-Path $PSScriptRoot '.dotnet'
@@ -6,6 +6,12 @@ $env:DOTNET_NOLOGO = '1'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
 $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = '0'
+$env:NUGET_PACKAGES = Join-Path $PSScriptRoot '.dotnet\packages'
+$dotnet = Join-Path $PSScriptRoot 'out\sdk-10.0.405\dotnet.exe'
+if (!(Test-Path -LiteralPath $dotnet)) { $dotnet = (Get-Command dotnet.exe).Source }
+if ((& $dotnet --version) -notmatch '^10\.') { throw 'Use .NET SDK 10 x64.' }
+$source = if ($Restore) { 'https://api.nuget.org/v3/index.json' } else { '.\out\offline' }
+$manifest = Join-Path $PSScriptRoot 'out\publish-list.txt'
 $output = Join-Path $PSScriptRoot 'dist\ULTAXKVM'
 New-Item -ItemType Directory -Path $output, '.\out', '.\out\offline' -Force | Out-Null
 $tools = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -44,23 +50,37 @@ if ($Test -or $ClipboardTest) {
     & .\out\clipboard_test.exe
     if ($LASTEXITCODE -notin 0,77) { throw "Clipboard test failed ($LASTEXITCODE)." }
 }
-dotnet publish .\src\Kvm\Kvm.csproj -c Release --no-self-contained -o $output --source .\out\offline -p:UseSharedCompilation=false
-if ($LASTEXITCODE) { throw 'WPF build failed.' }
+& $dotnet publish .\src\Kvm\Kvm.csproj -c Release -r win-x64 --self-contained true -o $output --source $source -p:UseSharedCompilation=false "-p:ReleaseManifest=$manifest"
+if ($LASTEXITCODE) { throw 'WPF build failed. For the first build use .\build.ps1 -Restore.' }
 if ($Test) {
-    dotnet "$output\ULTAXKVM.dll" --self-test
+    & "$output\ULTAXKVM.exe" --self-test | Write-Output
     if ($LASTEXITCODE) { throw 'Tests failed.' }
 }
 if ($Preview) {
-    dotnet "$output\ULTAXKVM.dll" --preview
+    & "$output\ULTAXKVM.exe" --preview | Write-Output
     if ($LASTEXITCODE) { throw 'Rendering failed.' }
 }
 Copy-Item -LiteralPath '.\README.md', '.\LICENSE' -Destination $output -Force
 New-Item -ItemType Directory -Path "$output\docs" -Force | Out-Null
 Copy-Item -LiteralPath '.\docs\virtual-display.md' -Destination "$output\docs" -Force
-$expected = @(
-    'ULTAXKVM.exe', 'ULTAXKVM.dll', 'ULTAXKVM.deps.json', 'ULTAXKVM.runtimeconfig.json',
+$runtime = (Get-Content -LiteralPath "$output\ULTAXKVM.runtimeconfig.json" -Raw | ConvertFrom-Json).runtimeOptions
+$core = ($runtime.includedFrameworks | Where-Object name -eq 'Microsoft.NETCore.App').version
+$desktop = ($runtime.includedFrameworks | Where-Object name -eq 'Microsoft.WindowsDesktop.App').version
+if ($core -notmatch '^10\.0\.\d+$' -or $desktop -ne $core) { throw 'Expected matching .NET 10 runtimes.' }
+$legal = Join-Path $output 'docs\dotnet'
+New-Item -ItemType Directory -Path $legal -Force | Out-Null
+$pack = Join-Path $env:NUGET_PACKAGES "microsoft.netcore.app.runtime.win-x64\$core"
+Copy-Item -LiteralPath "$pack\LICENSE.TXT", "$pack\THIRD-PARTY-NOTICES.TXT" -Destination $legal -Force
+Copy-Item -LiteralPath "$env:NUGET_PACKAGES\microsoft.windowsdesktop.app.runtime.win-x64\$desktop\LICENSE" -Destination "$legal\WindowsDesktop-LICENSE.txt" -Force
+Write-Output "Bundled .NET Desktop Runtime $desktop (win-x64)"
+$published = Get-Content -LiteralPath $manifest -Encoding UTF8
+foreach ($file in 'ULTAXKVM.exe', 'ULTAXKVM.dll', 'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll', 'PresentationFramework.dll') {
+    if ($file -notin $published) { throw "Missing standalone component: $file" }
+}
+$expected = $published + @(
     'UltaxInput.dll', 'UltaxAudio.dll', 'UltaxVideo.dll', 'UltaxCodec.dll',
-    'README.md', 'LICENSE', 'Fonts\LICENSE.txt', 'docs\virtual-display.md'
+    'README.md', 'LICENSE', 'docs\virtual-display.md',
+    'docs\dotnet\LICENSE.TXT', 'docs\dotnet\THIRD-PARTY-NOTICES.TXT', 'docs\dotnet\WindowsDesktop-LICENSE.txt'
 )
 $files = Get-ChildItem -LiteralPath $output -File -Force -Recurse |
     ForEach-Object { $_.FullName.Substring($output.Length + 1) }

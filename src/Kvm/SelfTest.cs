@@ -237,6 +237,9 @@ internal static partial class SelfTest
                DesktopInput.UltaxValidate(Op.Button, 5, 1) == 0 &&
                DesktopInput.UltaxValidate(Op.Wheel, 0, -120) == 1, "native input validation");
         Verify(Lan.Private(IPAddress.Parse("192.168.1.10")) && !Lan.Private(IPAddress.Parse("8.8.8.8")), "private LAN only");
+        Verify(Lan.AvailableAddresses([() => throw new System.Net.NetworkInformation.NetworkInformationException(),
+            () => throw new UnauthorizedAccessException()]).Length == 0,
+            "network adapters unavailable during startup or resume leave the UI usable");
         var f = new Frame(Op.Move, 37, -401, 563);
         var data = new byte[Frame.Length];
         f.Write(data);

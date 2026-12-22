@@ -69,7 +69,7 @@ internal static class VideoStream
     internal static void DrawPattern(byte[] pixels, int width, int height, int tick)
     {
         ReadOnlySpan<int> colors = [0xeeeeee, 0xe0d650, 0x55d3db, 0x58be88, 0xd361bf, 0xe46262, 0x445ccd, 0x17191f];
-        var target = MemoryMarshal.Cast<byte, int>(pixels);
+        var target = MemoryMarshal.Cast<byte, int>(pixels.AsSpan());
         for (int x = 0; x < width; x++)
             target[x] = colors[x * colors.Length / width];
         for (int y = 1; y < height; y++) target[..width].CopyTo(target.Slice(y * width, width));
