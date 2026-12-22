@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net;
 using System.Threading.Channels;
 
 namespace Ultax;
@@ -45,6 +46,31 @@ internal static partial class SelfTest
             var read = Profiles.Load(path);
             Verify(read.LocalId == config.LocalId && read.Devices[first] == config.Devices[first] &&
                 read.Devices[next] == config.Devices[next], "profile persistence");
+            Verify(read.Last == null, "old profiles do not guess the most recent device");
+            var home = IPAddress.Parse("192.168.0.28");
+            var local = IPAddress.Parse("192.168.0.40");
+            config.Confirm(first, "NEW-NAME", new(home, Lan.Port), new(local, 50107), true);
+            config.Save(path);
+            read = Profiles.Load(path);
+            Verify(read.Last == new LastConnection(first, true, home.ToString(), Lan.Port) &&
+                read.Devices[first].Options == specific, "restore a confirmed controller destination with the correct settings");
+            bool badPort = false;
+            try { config.Confirm(next, "WRONG", new(home, 50107), new(local, 50000), true); }
+            catch (InvalidDataException) { badPort = true; }
+            Verify(badPort && read.Last == config.Last && config.Devices[next].Host == "NEW-NAME",
+                "reject an invalid endpoint without replacing the working destination");
+            config.Confirm(next, "WORK", new(home, 50107), new(local, Lan.Port), false);
+            config.Save(path);
+            read = Profiles.Load(path);
+            Verify(read.Last == new LastConnection(next, false, local.ToString(), Lan.Port) &&
+                read.Last.InterfaceIndex([home, local]) == 1 && read.Last.InterfaceIndex([home]) == -1,
+                "receiver stores its own interface and never the client's temporary port");
+            read.Forget(next);
+            Verify(read.Last == null && read.Devices.ContainsKey(first), "forgetting the last device clears only its reconnect information");
+            config.Last = new(Guid.NewGuid(), true, home.ToString(), Lan.Port);
+            config.Save(path);
+            Verify(Profiles.Load(path) is { Last: null, Devices.Count: 2 },
+                "a stale reconnect hint leaves the other profiles usable");
             config.Defaults = specific with { To = 27 };
             bool refused = false;
             try { config.Save(path); }

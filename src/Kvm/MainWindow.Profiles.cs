@@ -11,7 +11,7 @@ namespace Ultax;
 public partial class MainWindow
 {
     private Profiles book = new();
-    private Guid selectedId, priorId;
+    private Guid selectedId;
     private bool paused, unreadable;
     private Share clipboardMode = Share.Both;
     private bool matchPointer = true;
@@ -45,13 +45,20 @@ public partial class MainWindow
             unreadable = true;
             status = "Не удалось прочитать настройки. Файл оставлен без изменений.";
         }
-        SelectProfile(Guid.Empty);
+        SelectProfile(book.Last?.DeviceId ?? Guid.Empty);
+        if (book.Last is { Controller: false } last)
+        {
+            int index = last.InterfaceIndex(addresses);
+            if (index >= 0) selectedIp = index;
+            else status = "Прежний адрес приёма недоступен. Проверьте адрес перед подключением.";
+        }
     }
 
     private void SelectProfile(Guid id)
     {
         if (!book.Devices.ContainsKey(id)) id = Guid.Empty;
         selectedId = id;
+        destination = book.Devices.GetValueOrDefault(id)?.Address ?? "";
         var opt = book.Devices.GetValueOrDefault(id)?.Options ?? book.Defaults;
         bindings = opt.Shortcuts;
         speed = opt.Speed / 100.0;
@@ -129,7 +136,7 @@ public partial class MainWindow
             {
                 if (MessageBox.Show(this, "Удалить профиль «" + active.Label + "»?", "ULTAX KVM",
                     MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-                book.Devices.Remove(selectedId);
+                book.Forget(selectedId);
                 SelectProfile(Guid.Empty);
                 Switch(View.Profiles);
                 Footer.Text = Persist() ? "Профиль удалён." : "Изменения действуют только до выхода.";
@@ -151,7 +158,7 @@ public partial class MainWindow
             var actions = Row(saved);
             if (id != selectedId)
                 AddButton(actions, "Выбрать профиль", () => { SelectProfile(id); Switch(View.Profiles); });
-            AddButton(actions, "Использовать адрес", () => { destination = item.Address; Switch(View.Connection); });
+            AddButton(actions, "Использовать адрес", () => { SelectProfile(id); Switch(View.Connection); });
         }
         Section("Сохранение на этом ПК",
             "Профиль хранит имя, адрес, скорость мыши, горячие клавиши, направление обмена, монитор и правила перехода. Каждое подключение нужно подтвердить.");

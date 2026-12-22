@@ -50,14 +50,41 @@ internal sealed record Device(string Host, string Label, string Address, Setting
         Options is { Valid: true };
 }
 
+// Address is the server endpoint, including when this computer was the server.
+internal sealed record LastConnection(Guid DeviceId, bool Controller, string Address, int Port)
+{
+    internal bool ValidFor(Dictionary<Guid, Device> devices) =>
+        devices.TryGetValue(DeviceId, out var device) && Port == Lan.Port &&
+        IPAddress.TryParse(Address, out var ip) && Lan.Private(ip) && ip.ToString() == Address &&
+        (!Controller || Address == device.Address);
+
+    internal int InterfaceIndex(IPAddress[] addresses) => Controller ? -1 :
+        Array.FindIndex(addresses, ip => ip.ToString() == Address);
+}
+
 // IDs match preferences only. Every connection still requires interactive pairing.
 internal sealed class Profiles
 {
     public Guid LocalId { get; init; } = Guid.NewGuid();
     public int FormatVersion { get; set; }
     public Settings Defaults { get; set; } = new();
+    public LastConnection? Last { get; set; }
     public Dictionary<Guid, Device> Devices { get; init; } = new();
     private static readonly JsonSerializerOptions Format = new() { WriteIndented = true };
+
+    internal void Confirm(Guid id, string name, IPEndPoint remote, IPEndPoint local, bool controller)
+    {
+        var server = controller ? remote : local;
+        if (server.Port != Lan.Port || !Lan.Private(server.Address)) throw new InvalidDataException("Invalid server.");
+        Remember(id, name, remote.Address.ToString());
+        Last = new(id, controller, server.Address.ToString(), server.Port);
+    }
+
+    internal void Forget(Guid id)
+    {
+        Devices.Remove(id);
+        if (Last?.DeviceId == id) Last = null;
+    }
 
     internal void Remember(Guid id, string name, string address)
     {
@@ -79,6 +106,7 @@ internal sealed class Profiles
         if (!File.Exists(path)) return new();
         var result = JsonSerializer.Deserialize<Profiles>(File.ReadAllText(path)) ?? throw new InvalidDataException();
         result.Validate();
+        if (result.Last?.ValidFor(result.Devices) == false) result.Last = null;
         if (result.FormatVersion == 0)
         {
             // 0.1.1 stored the previous default even when the user never picked a delay.

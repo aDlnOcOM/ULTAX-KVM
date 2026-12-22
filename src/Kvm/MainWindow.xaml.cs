@@ -401,7 +401,11 @@ public partial class MainWindow : Window
             }
             _ = Connect(ip, true);
         }
-        AddButton(row, "Подключиться", Dial, true);
+        var reconnect = book.Last is { Controller: true } last && last.DeviceId == selectedId &&
+            last.Address == destination;
+        var dial = AddButton(row, reconnect ? "Подключиться снова" : "Подключиться", Dial, true);
+        field.TextChanged += (_,_) => dial.Content = book.Last is { Controller: true } saved &&
+            saved.DeviceId == selectedId && saved.Address == field.Text ? "Подключиться снова" : "Подключиться";
         field.KeyDown += (_,e) => { if (e.Key == Key.Enter) { e.Handled = true; Dial(); } };
         var client = Section("Принимать управление", addresses.Length == 0
             ? "Локальный IPv4-адрес не найден. Проверьте сеть Windows и нажмите «Обновить адреса»."
@@ -410,13 +414,17 @@ public partial class MainWindow : Window
         var addr = Text(address, "Title");
         addr.Width = 190;
         second.Children.Add(addr);
-        AddButton(second,"Принимать управление", () => _ = Connect(addresses[selectedIp], false)).IsEnabled = addresses.Length != 0;
+        var resume = book.Last is { Controller: false } listener && listener.DeviceId == selectedId && listener.Address == address;
+        AddButton(second, resume ? "Возобновить приём" : "Принимать управление",
+            () => _ = Connect(addresses[selectedIp], false), resume).IsEnabled = addresses.Length != 0;
         if (addresses.Length > 1) AddButton(second,"Другой IP", () => { selectedIp = (selectedIp + 1) % addresses.Length; Switch(View.Connection); });
         var refresh = Row(client);
         AddButton(refresh,"Обновить адреса", () =>
         {
+            var previous = address;
             addresses = Lan.Addresses();
-            selectedIp = 0;
+            int index = Array.FindIndex(addresses, ip => ip.ToString() == previous);
+            selectedIp = index >= 0 ? index : Math.Max(0, book.Last?.InterfaceIndex(addresses) ?? -1);
             Switch(View.Connection);
         });
         if (addresses.Length != 0) AddButton(refresh,"Скопировать IP", () => CopyIp(this,new()));
@@ -461,8 +469,8 @@ public partial class MainWindow : Window
             status = "";
             peerName = pair.Name;
             protocol = stream.SslProtocol == SslProtocols.Tls13 ? "TLS 1.3" : "TLS 1.2";
-            priorId = selectedId;
-            book.Remember(pair.Device, peerName, ((IPEndPoint)socket.Client.RemoteEndPoint!).Address.ToString());
+            book.Confirm(pair.Device, peerName, (IPEndPoint)socket.Client.RemoteEndPoint!,
+                (IPEndPoint)socket.Client.LocalEndPoint!, initiating);
             SelectProfile(pair.Device);
             if (!Persist()) status = "Профиль действует только до выхода.";
             using var session = new Link(initiating, new DesktopInput(), NativeClip.GetClipboardSequenceNumber,
@@ -518,7 +526,6 @@ public partial class MainWindow : Window
         ClearVideo();
         ClearAudio();
         StopSharing();
-        if (session != null) SelectProfile(priorId);
         RefreshEdgeTimer();
         approval?.TrySetCanceled();
         approval = null;
