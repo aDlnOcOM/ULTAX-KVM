@@ -18,6 +18,9 @@ internal sealed partial class ControlWindow
         int x, int y, int width, int height, uint flags);
     private const uint KeepFocus = 0x0010 | 0x0004; // SWP_NOACTIVATE | SWP_NOZORDER
 
+    internal static bool FitZone(Window panel, WindowRecovery.Bounds b) =>
+        SetWindowPos(new WindowInteropHelper(panel).Handle, 0, b.Left, b.Top, b.Right - b.Left, b.Bottom - b.Top, KeepFocus);
+
     internal static bool Fit(nint window, Display monitor)
     {
         // Moving to a different DPI may cause Windows to suggest a size once.
@@ -39,7 +42,7 @@ internal sealed partial class ControlWindow
         return 3; // MA_NOACTIVATE
     }
 
-    private bool PrepareDisplays(Display[] monitors, Display? selected, string peer)
+    private bool PrepareDisplays(Display[] monitors, Display? selected)
     {
         if (DesktopEdge.Single) return monitors.Length <= 1;
         var main = selected ?? monitors.FirstOrDefault(d => (d.Flags & 1) != 0);
@@ -51,16 +54,7 @@ internal sealed partial class ControlWindow
             {
                 Title = Title, Owner = this, ShowInTaskbar = false, ShowActivated = false,
                 WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = true,
-                Width = 180, Height = 48, Topmost = true, Cursor = Cursors.None, Background = Paint.B("#01000000"),
-                Content = new Border
-                {
-                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
-                    Background = Paint.B("#15181D"), Margin = new(0,12,0,0), Padding = new(16,11,16,11),
-                    CornerRadius = new(4), Child = new TextBlock
-                    {
-                        Text = $"ULTAX KVM    ·    {peer}    ·    Esc — вернуться", Foreground = Paint.B("#F2C681")
-                    }
-                }
+                Width = 180, Height = 48, Topmost = true, Cursor = Cursors.None, Background = Paint.B("#01000000")
             };
             companions.Add(panel);
             var handle = new WindowInteropHelper(panel).EnsureHandle();
@@ -72,12 +66,6 @@ internal sealed partial class ControlWindow
         var current = DesktopEdge.Inventory();
         return IsActive && hwnd == DesktopInput.GetForegroundWindow() &&
             monitors.Length == current.Length && monitors.All(current.Contains);
-    }
-
-    internal static void PlacePrompt(Window popup, EdgeTrack track, int offset)
-    {
-        nint handle = new WindowInteropHelper(popup).Handle;
-        Position(handle, track.Monitor, track.Landing(offset));
     }
 
     internal static void Position(nint panel, Display monitor, (int X, int Y) point)

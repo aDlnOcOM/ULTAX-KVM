@@ -32,12 +32,9 @@ public partial class MainWindow : Window
     private bool controller;
     private Link? link;
     private ControlWindow? control;
-    private Window? warning;
-    private Button? selectedOption;
     private nint hwnd;
     private bool exiting, starting;
     private readonly Hotkeys hotkeys;
-    private int key = 8;
     private double speed = 1;
     private static readonly string SettingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "ULTAXKVM", "settings.txt");
@@ -143,6 +140,12 @@ public partial class MainWindow : Window
             return htMaxButton;
         }
         if (message == 0x031D && listening) LocalCopy(false);
+        if (message == 0x312 && activeRecorder != null && (hotkeys.IsMode(w) || hotkeys.IsInput(w)))
+        {
+            handled = true;
+            activeRecorder(hotkeys.IsMode(w) ? bindings.Show : bindings.Input);
+            return 0;
+        }
         if (message == 0x312 && hotkeys.IsMode(w))
         {
             handled = true;
@@ -154,6 +157,7 @@ public partial class MainWindow : Window
             if (link?.Video.Busy == true) StopVideo();
             else if (DisplayPending) StopTransition();
             else if (!controller) Cancel("Соединение закрыто на этом ПК.");
+            else if (sendingDrag != null || receivingDrag != 0) CancelDrag();
             else if (control != null) control.Close();
             else _ = StartControl();
         }
@@ -163,7 +167,7 @@ public partial class MainWindow : Window
     private void RefreshKey()
     {
         if (link == null) hotkeys.Clear();
-        else if (!hotkeys.TrySet(modifiers, key, quickSource == null ? 0 : ModeKey))
+        else if (!hotkeys.TrySet(bindings.Input, quickSource == null ? default : bindings.Show))
             Footer.Text = "Сочетание занято. Выберите другую клавишу в разделе «Управление».";
     }
 
@@ -224,15 +228,13 @@ public partial class MainWindow : Window
         AutomationProperties.SetName(Action, ActionText.Text);
         AutomationProperties.SetName(OtherMonitor, ActionText.Text);
         Ip.Text = address;
-        ShortcutText.Text = "F" + key;
-        FirstMod.Text = modifiers == 5 ? "Alt" : "Ctrl";
-        SecondMod.Text = modifiers == 3 ? "Alt" : "Shift";
+        ShortcutText.Text = Shortcut;
         bool receiving = connected && !controller;
         UpdateDiagram(receiving);
         ShortcutAction.Text = presenting ? "Остановить показ" : CheckingLayout ? "К проверке" :
             DisplayPending ? "Отменить переход" :
             receiving ? "Отключить ПК" : "Переключить ПК";
-        ReturnKey.Text = quickSource != null ? ModeShortcut : presenting ? (receiving ? "F11" : "Tab") : receiving ? "Alt + F4" : "Esc";
+        ReturnKey.Text = quickSource != null ? ModeShortcut : presenting ? (receiving ? "F11" : "Tab") : receiving ? "Alt + F4" : ReturnLabel;
         ReturnAction.Text = quickSource != null ? (CheckingLayout ? "К проверке" : presenting || DisplayPending ? "К режиму KVM" : "Начать показ") :
             presenting ? (receiving ? "Полный экран в просмотре" : "Следующий элемент") :
             receiving ? "Закрыть окно ULTAX KVM" : "Вернуть управление";
@@ -261,7 +263,6 @@ public partial class MainWindow : Window
         soundStats = null;
         clipFeedback = null;
         if (next is View.Options or View.Edges) Footer.Text = "Профиль · " + ProfileName;
-        selectedOption = null;
         selectedSide = selectedDelay = null;
         Body.Children.Clear();
         Page.ScrollToTop();
@@ -309,35 +310,15 @@ public partial class MainWindow : Window
 
     private void RenderOptions()
     {
-        var p = Section("Переключение управления",
-            "В режиме KVM сочетание на ПК A переключает ввод. На ПК B оно разрывает соединение. Во время показа оно останавливает видео на обоих ПК.");
-        var combo = Row(p);
-        foreach (int mask in new[] { 3, 6, 5 })
-        {
-            var b = AddButton(combo, Chord(mask), () => SetShortcut(mask, key), mask == modifiers);
-            AutomationProperties.SetName(b, Chord(mask) + (mask == modifiers ? ", выбрано" : ""));
-        }
-        var row = Row(p);
-        for (int i = 6; i <= 10; ++i)
-        {
-            int k = i;
-            var b = AddButton(row, "F" + k, () => SetShortcut(modifiers, k), k == key);
-            if (k == key) selectedOption = b;
-            AutomationProperties.SetName(b, Chord(modifiers) + " + F" + k + (k == key ? ", выбрано" : ""));
-        }
-        p.Children.Add(new TextBlock {Text = $"{Shortcut}     ·     Esc всегда возвращает ввод из окна управления",
-            Margin = new(0,15,0,0), TextWrapping = TextWrapping.Wrap});
-        var video = Section("Клавиша показа", $"{ModeShortcut} запрашивает или завершает показ на ПК A. " +
-            "Назначьте источник в разделе «Трансляция». Модификаторы общие для обоих сочетаний.");
-        var choices = Row(video);
-        foreach (int f in new[] { 0, 6, 7, 8, 9, 10 })
-        {
-            string labelKey = f == 0 ? "Авто" : "F" + f;
-            var button = AddButton(choices, labelKey, () => SetShortcut(modifiers, key, f), f == modeKey);
-            button.IsEnabled = f != key;
-            AutomationProperties.SetName(button, "Клавиша показа, " + labelKey + (f == modeKey ? ", выбрано" : ""));
-        }
-        var mouse = Section("Скорость указателя", "Множитель движения мыши на втором ПК. Системные настройки Windows сохраняются.");
+        RenderShortcutFields();
+        var mouse = Section("Скорость указателя", link?.SupportsV8 == false ?
+            "Для синхронизации указателя обновите оба ПК до версии 0.1.2." :
+            "При 100 % повторяем движение указателя первого ПК в пикселях. Системные настройки Windows сохраняются.");
+        var pointerChoices = Row(mouse);
+        foreach (bool sync in new[] { true, false })
+            AddButton(pointerChoices, sync ? "Как на ПК A" : "Чувствительность ПК B",
+                () => { matchPointer = sync; Switch(View.Options); SaveOptions(); }, sync == matchPointer)
+                .IsEnabled = link?.SupportsV8 != false;
         var line = Row(mouse);
         var label = Text($"{speed:P0}", "Title");
         label.Width = 77;
@@ -374,6 +355,7 @@ public partial class MainWindow : Window
                 var box = Section("Сверьте код на обоих экранах", controller ?
                     "Подтвердите, что вы подключаетесь к нужному компьютеру. Все пять групп должны совпадать." :
                     "После подтверждения второй компьютер сможет управлять вашей мышью и клавиатурой до отключения. Проверьте все пять групп.");
+                box.Children.Add(Text("После подтверждения включится обмен новыми копиями из буфера согласно профилю. По умолчанию — в обе стороны."));
                 var display = Text(code, "Heading");
                 display.TextWrapping = TextWrapping.Wrap;
                 display.Margin = new(0,22,0,8);
@@ -482,7 +464,7 @@ public partial class MainWindow : Window
             SelectProfile(pair.Device);
             if (!Persist()) status = "Профиль действует только до выхода.";
             using var session = new Link(initiating, new DesktopInput(), NativeClip.GetClipboardSequenceNumber,
-                pair.SupportsEdgeMap, pair.SupportsPairs);
+                pair.SupportsEdgeMap, pair.SupportsPairs, pair.SupportsV8);
             link = session;
             ConnectSound(session, pair, ((IPEndPoint)socket.Client.LocalEndPoint!).Address,
                 ((IPEndPoint)socket.Client.RemoteEndPoint!).Address);
@@ -493,8 +475,8 @@ public partial class MainWindow : Window
             session.Changed += on => Dispatcher.InvokeAsync(() =>
             {
                 if (link != session || session.Active != on) return;
-                if (on && initiating) control?.Granted(peerName);
-                if (!initiating) ShowWarning(on);
+                if (on && initiating) control?.Granted();
+                Title = on ? "ULTAX KVM  ·  " + (initiating ? "Управление " : "Ввод от ") + peerName : "ULTAX KVM";
                 RefreshEdgeTimer();
                 if (current is View.Home or View.Connection or View.Edges) Switch(current);
                 else Footer.Text = on ? (initiating ? "Ввод на " : "Ввод от ") + peerName : "Ввод на этом ПК";
@@ -540,7 +522,7 @@ public partial class MainWindow : Window
         old?.Cancel();
         session?.Dispose();
         control?.Close();
-        ShowWarning(false);
+        Title = "ULTAX KVM";
         status = result;
         if (!exiting)
         {
@@ -549,32 +531,11 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowWarning(bool on)
-    {
-        Window? old = warning;
-        warning = null;
-        old?.Close();
-        if (!on) return;
-        var row = new StackPanel {Orientation = Orientation.Horizontal, Margin = new(12,6,0,6)};
-        row.Children.Add(new TextBlock {Text = "Ввод от " + peerName, Margin = new(0,0,12,0)});
-        AddButton(row, "Отключить", () => Cancel("Ввод остановлен."), true);
-        warning = new Window {Title = "ULTAX KVM", Content = row, ShowInTaskbar = false, WindowStyle = WindowStyle.None,
-            Background = Paint.B("#191C21"), Foreground = Brushes.White, FontFamily = FontFamily,
-            ResizeMode = ResizeMode.NoResize, Topmost = true, ShowActivated = false,
-            SizeToContent = SizeToContent.WidthAndHeight, Left = SystemParameters.WorkArea.Left + 8, Top = SystemParameters.WorkArea.Top + 8};
-        warning.Closed += (sender,_) =>
-        {
-            if (!ReferenceEquals(warning, sender)) return;
-            warning = null;
-            if (link?.Active == true && !controller) Cancel("Приём остановлен.");
-        };
-        warning.Show();
-    }
-
-    private async Task StartControl(Crossing? passage = null)
+    private async Task StartControl(Crossing? passage = null, int existingGrant = 0)
     {
         var session = link;
-        if (starting || session is not { Controller: true } || session.Video.Busy || control != null) return;
+        if (starting || session is not { Controller: true } || session.Video.Busy || control != null ||
+            sendingDrag != null || receivingDrag != 0) return;
         if (DisplayPending)
         {
             Switch(View.Video);
@@ -584,7 +545,6 @@ public partial class MainWindow : Window
         try
         {
             CloseMonitorLabels();
-            ClosePrompt();
             if (passage != null && !DesktopEdge.Free) return;
             for (int i = 0; i < 30 && DesktopInput.ModifiersHeld(); ++i) await Task.Delay(40);
             if (link != session || session.Video.Busy || DisplayPending) return;
@@ -601,7 +561,7 @@ public partial class MainWindow : Window
                 return;
             }
             var capture = new ControlWindow(session, peerName, speed, passage, monitors,
-                passage != null ? track?.Monitor : null);
+                passage != null ? track?.Monitor : null, matchPointer, bindings.Return, existingGrant);
             control = capture;
             RefreshEdgeTimer();
             capture.Closed += (_,_) =>
@@ -615,7 +575,6 @@ public partial class MainWindow : Window
                 else if (capture.FocusDenied)
                 {
                     Footer.Text = $"Windows не передала фокус. Нажмите {Shortcut}.";
-                    if (passage is Crossing denied) ShowPrompt(session, denied);
                 }
                 else if (passage != null && capture.RequestId != 0 &&
                     !DesktopEdge.Place(capture.ReturnSide, capture.ReturnOffset, state.Routes.At(capture.ReturnSide)))
@@ -624,7 +583,12 @@ public partial class MainWindow : Window
             capture.Show();
             if (capture.IsVisible) capture.Activate();
         }
-        finally { starting = false; }
+        finally
+        {
+            starting = false;
+            if (existingGrant != 0 && control == null && session.Current.Id == existingGrant)
+                session.Return();
+        }
     }
 
     internal void PreviewPage(int page)
@@ -689,9 +653,9 @@ public partial class MainWindow : Window
     {
         Section("1. Подготовьте второй ПК", "Запустите ULTAX KVM на обоих ПК в одной локальной сети. На втором ПК откройте «Подключение». Выберите «Принимать управление».");
         Section("2. Подключитесь с этого ПК", "Введите IP-адрес второго ПК. Сверьте все пять групп кода на двух экранах. Подтвердите совпадение на обоих ПК.");
-        Section("3. Передайте ввод", $"Нажмите «Управлять ПК» или {Shortcut}. Дождитесь надписи «Управление на…». Нажмите Esc для возврата. Изображение остаётся на каждом ПК.");
-        Section("4. Включите переход через край", "Откройте «Экраны» на обоих ПК. На каждом ПК с несколькими мониторами выберите один. На ПК A задайте сторону ПК B. Задержите курсор на зелёном участке края. Для возврата используйте встречный край или Esc.");
-        Section("5. Настройте общий буфер", "На обоих ПК откройте «Буфер обмена». Разрешите отправку на одном ПК и приём на другом. Скопируйте текст и дождитесь подтверждения доставки перед вставкой.");
+        Section("3. Передайте ввод", $"Нажмите «Управлять ПК» или {Shortcut}. Для возврата нажмите {ReturnLabel}. Изображение остаётся на каждом ПК.");
+        Section("4. Включите переход через край", $"Откройте «Экраны» на обоих ПК. На каждом ПК с несколькими мониторами выберите один. На ПК A задайте сторону ПК B. Задержите курсор на зелёном участке края. Для возврата используйте встречный край или {ReturnLabel}.");
+        Section("5. Настройте общий буфер", "На обоих ПК откройте «Буфер обмена». Обмен включён по умолчанию. Скопируйте текст, изображение или файлы. Дождитесь доставки и нажмите Ctrl + V.");
         Section("6. Объедините звук", "Откройте «Звук» на обоих ПК. На ПК с наушниками выберите их и нажмите «Слушать второй ПК». На другом ПК выберите выход приложения и нажмите «Передавать звук». Для звука нужен TCP-порт 24831.");
         Section("7. Покажите экран", $"Откройте «Трансляция» на обоих ПК. На ПК A выберите источник и нажмите «Начать показ». На ПК B выберите «В окне» или «На весь экран». Для возврата к KVM нажмите {Shortcut}. Для видео нужен TCP-порт 24832.");
         Section("8. Переключайте режимы", $"На ПК A назначьте источник для {ModeShortcut}. Нажмите сочетание и отпустите все клавиши. Подтвердите показ на ПК B. Повторное нажатие на ПК A завершит показ. При отключении ПК назначение сбрасывается.");

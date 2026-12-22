@@ -13,17 +13,20 @@ public partial class MainWindow
     private Profiles book = new();
     private Guid selectedId, priorId;
     private bool paused, unreadable;
-    private int guardSize = 32, zoneFrom, zoneTo = 100, modifiers = 3;
+    private Share clipboardMode = Share.Both;
+    private bool matchPointer = true;
+    private KeyBindings bindings = KeyBindings.Default;
+    private int guardSize = 32, zoneFrom, zoneTo = 100;
     private string exclusions = "";
-    private string Shortcut => Chord(modifiers) + " + F" + key;
-    private int modeKey;
-    private int ModeKey => Settings.ResolveModeKey(key, modeKey);
-    private string ModeShortcut => Chord(modifiers) + " + F" + ModeKey;
-    private static string Chord(int mask) => mask switch { 6 => "Ctrl + Shift", 5 => "Alt + Shift", _ => "Ctrl + Alt" };
+    private string Shortcut => bindings.Input.Label;
+    private string ReturnLabel => bindings.Return.Label;
+    private string ModeShortcut => bindings.Show.Label;
     private static string ProfilePath => Path.ChangeExtension(SettingsFile, ".json");
     private string ProfileName => book.Devices.GetValueOrDefault(selectedId)?.Label ?? "По умолчанию";
-    private Settings Snapshot() => new(key, (int)Math.Round(speed * 100), edge, edgeDelay,
-        guardSize, zoneFrom, zoneTo, modifiers, exclusions, volume, resolution, videoMbps, modeKey, edgePath, secondPath);
+    private Settings Snapshot() => new(Speed: (int)Math.Round(speed * 100), Side: edge, Delay: edgeDelay,
+        Guard: guardSize, From: zoneFrom, To: zoneTo, Exclusions: exclusions, Volume: volume, Resolution: resolution,
+        VideoMbps: videoMbps, EdgeDisplay: edgePath, SecondDisplay: secondPath,
+        Clipboard: clipboardMode, MatchPointer: matchPointer, Bindings: bindings);
 
     private void LoadProfiles()
     {
@@ -50,18 +53,18 @@ public partial class MainWindow
         if (!book.Devices.ContainsKey(id)) id = Guid.Empty;
         selectedId = id;
         var opt = book.Devices.GetValueOrDefault(id)?.Options ?? book.Defaults;
-        key = opt.Key;
-        modeKey = opt.ModeKey;
+        bindings = opt.Shortcuts;
         speed = opt.Speed / 100.0;
         edge = opt.Side;
         edgePath = opt.EdgeDisplay;
         secondPath = opt.SecondDisplay;
         ReloadEdgeMap();
         edgeDelay = opt.Delay;
+        clipboardMode = opt.Clipboard;
+        matchPointer = opt.MatchPointer;
         guardSize = opt.Guard;
         zoneFrom = opt.From;
         zoneTo = opt.To;
-        modifiers = opt.Modifiers;
         exclusions = opt.Exclusions;
         volume = opt.Volume;
         resolution = opt.Resolution;
@@ -143,7 +146,7 @@ public partial class MainWindow
         {
             var saved = Section(item.Label + (id == selectedId ? "   ·   Выбран" : ""),
                 item.Host + "    ·    " + item.Address + "    ·    " + SideLabel(item.Options.Side) + "    ·    " +
-                Chord(item.Options.Modifiers) + " + F" + item.Options.Key);
+                item.Options.Shortcuts.Input.Label);
             if (connecting != null) continue;
             var actions = Row(saved);
             if (id != selectedId)
@@ -151,7 +154,7 @@ public partial class MainWindow
             AddButton(actions, "Использовать адрес", () => { destination = item.Address; Switch(View.Connection); });
         }
         Section("Сохранение на этом ПК",
-            "Для каждого устройства хранятся имя, последний адрес, скорость мыши, сочетания клавиш, монитор и правила перехода. Подключение и обмен текстом требуют нового разрешения.");
+            "Профиль хранит имя, адрес, скорость мыши, горячие клавиши, направление обмена, монитор и правила перехода. Каждое подключение нужно подтвердить.");
     }
 
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint handle, out uint process);
@@ -207,25 +210,5 @@ public partial class MainWindow
             RefreshEdgeTimer();
             SaveOptions();
         });
-    }
-
-    private void SetShortcut(int mask, int function, int? show = null)
-    {
-        int choice = show ?? modeKey;
-        if (choice == function)
-        {
-            Footer.Text = "Клавиша занята показом. Выберите «Авто» в настройках показа.";
-            return;
-        }
-        if (link != null && !hotkeys.TrySet(mask, function,
-            quickSource == null ? 0 : Settings.ResolveModeKey(function, choice)))
-        {
-            Footer.Text = "Сочетание занято. Прежние настройки сохранены.";
-            return;
-        }
-        (modifiers, key, modeKey) = (mask, function, choice);
-        Switch(View.Options);
-        if (show == null) selectedOption?.Focus();
-        SaveOptions();
     }
 }

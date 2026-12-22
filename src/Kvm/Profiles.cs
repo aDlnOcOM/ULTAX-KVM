@@ -4,15 +4,18 @@ using System.Text.Json;
 
 namespace Ultax;
 
-internal sealed record Settings(int Key = 8, int Speed = 100, Edge Side = Edge.Off, int Delay = 200,
+internal sealed record Settings(int Key = 8, int Speed = 100, Edge Side = Edge.Off, int Delay = 0,
     int Guard = 32, int From = 0, int To = 100, int Modifiers = 3, string Exclusions = "", int Volume = 70,
-    int Resolution = 1080, int VideoMbps = 8, int ModeKey = 0, string EdgeDisplay = "", string SecondDisplay = "")
+    int Resolution = 1080, int VideoMbps = 8, int ModeKey = 0, string EdgeDisplay = "", string SecondDisplay = "",
+    Share Clipboard = Share.Both, bool MatchPointer = true, KeyBindings? Bindings = null)
 {
     internal static int ResolveModeKey(int key, int mode) => mode != 0 ? mode : key == 9 ? 10 : 9;
 
+    internal KeyBindings Shortcuts => Bindings ?? KeyBindings.Legacy(Modifiers, Key, ModeKey);
+
     internal bool Valid => Key is >= 6 and <= 10 && Speed is >= 25 and <= 200 && Enum.IsDefined(Side) &&
-        Crossing.ValidDelay(Delay) && Crossing.ValidZone(Guard, From, To) && Modifiers is 3 or 5 or 6 &&
-        ValidExclusions(Exclusions) && Volume is >= 0 and <= 100 && Resolution is 720 or 1080 &&
+        Crossing.ValidDelay(Delay) && Enum.IsDefined(Clipboard) && Crossing.ValidZone(Guard, From, To) && Modifiers is 3 or 5 or 6 &&
+        Shortcuts.Valid && ValidExclusions(Exclusions) && Volume is >= 0 and <= 100 && Resolution is 720 or 1080 &&
         VideoMbps is 0 or 4 or 8 or 16 && (ModeKey == 0 || ModeKey is >= 6 and <= 10 && ModeKey != Key) &&
         EdgeDisplay is { Length: <= 127 } && !EdgeDisplay.Any(char.IsControl) &&
         SecondDisplay is { Length: <= 127 } && !SecondDisplay.Any(char.IsControl) &&
@@ -51,6 +54,7 @@ internal sealed record Device(string Host, string Label, string Address, Setting
 internal sealed class Profiles
 {
     public Guid LocalId { get; init; } = Guid.NewGuid();
+    public int FormatVersion { get; set; }
     public Settings Defaults { get; set; } = new();
     public Dictionary<Guid, Device> Devices { get; init; } = new();
     private static readonly JsonSerializerOptions Format = new() { WriteIndented = true };
@@ -75,12 +79,23 @@ internal sealed class Profiles
         if (!File.Exists(path)) return new();
         var result = JsonSerializer.Deserialize<Profiles>(File.ReadAllText(path)) ?? throw new InvalidDataException();
         result.Validate();
+        if (result.FormatVersion == 0)
+        {
+            // 0.1.1 stored the previous default even when the user never picked a delay.
+            static Settings Upgrade(Settings s) => s.Delay == 200 ? s with { Delay = 0 } : s;
+            result.Defaults = Upgrade(result.Defaults);
+            foreach (var (id, device) in result.Devices.ToArray())
+                result.Devices[id] = device with { Options = Upgrade(device.Options) };
+            result.FormatVersion = 1;
+        }
+        else if (result.FormatVersion != 1) throw new InvalidDataException("Unknown profile version.");
         return result;
     }
 
     internal void Save(string path)
     {
         Validate();
+        FormatVersion = 1;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string temp = path + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(this, Format));

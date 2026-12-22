@@ -14,6 +14,13 @@ public partial class MainWindow
             throw new InvalidOperationException("Invalid caption hit test");
         Console.WriteLine("PASS Windows 11 snap hit area, resize border and negative monitor coordinates");
         var window = new MainWindow(true);
+        var custom = new KeyBindings(new(75, 6), new(27, 1, 1), new(121));
+        if (!window.ApplyBindings(custom) || window.hotkeys.HasInput ||
+            window.ApplyBindings(custom with { Show = custom.Input }) ||
+            window.Snapshot().Shortcuts != custom || window.ReturnLabel != "LAlt + Esc" ||
+            !window.ApplyBindings(KeyBindings.Default))
+            throw new InvalidOperationException("Shortcut fields did not preserve the previous assignments.");
+        Console.WriteLine("PASS WPF custom shortcuts, duplicate rollback, profile snapshot and reset");
         using var a = new Link(true, new SelfTest.FakeInput());
         a.EnableVideo(true);
         window.link = a;
@@ -73,21 +80,24 @@ internal static partial class SelfTest
             return true;
         }
         var keys = new Hotkeys(Register, id => reserved.Remove(id));
-        Verify(keys.TrySet(3, 8, 0) && reserved.Count == 1 && keys.IsInput(reserved.Keys.Single()) &&
+        Verify(keys.TrySet(ShortcutKey.Function(3, 8)) && reserved.Count == 1 && keys.IsInput(reserved.Keys.Single()) &&
             reserved.Values.Single() == (0x4003u, 119u), "only the input shortcut is registered before source selection");
-        Verify(!keys.TrySet(3, 8, 8) && !keys.TrySet(3, 8, 6) && reserved.Count == 1 &&
-            keys.TrySet(3, 8, 9) && reserved.Count == 2, "busy and duplicate keys do not replace the input shortcut");
+        Verify(!keys.TrySet(ShortcutKey.Function(3, 8), ShortcutKey.Function(3, 8)) && !keys.TrySet(ShortcutKey.Function(3, 8), ShortcutKey.Function(3, 6)) && reserved.Count == 1 &&
+            keys.TrySet(ShortcutKey.Function(3, 8), ShortcutKey.Function(3, 9)) && reserved.Count == 2, "busy and duplicate keys do not replace the input shortcut");
         int input = reserved.Single(p => p.Value.Key == 119).Key;
         int show = reserved.Single(p => p.Value.Key == 120).Key;
-        Verify(!keys.TrySet(5, 7, 6) && reserved.Count == 2 && keys.IsInput(input) && keys.IsMode(show),
+        Verify(!keys.TrySet(ShortcutKey.Function(5, 7), ShortcutKey.Function(5, 6)) && reserved.Count == 2 && keys.IsInput(input) && keys.IsMode(show),
             "failure on second shortcut rolls back modifier change");
-        Verify(keys.TrySet(3, 9, 10) && keys.IsInput(show) && keys.TrySet(3, 10, 9) &&
+        Verify(keys.TrySet(ShortcutKey.Function(3, 9), ShortcutKey.Function(3, 10)) && keys.IsInput(show) && keys.TrySet(ShortcutKey.Function(3, 10), ShortcutKey.Function(3, 9)) &&
             keys.IsMode(show) && reserved.Count == 2, "automatic F9 and F10 can exchange roles within the same profile");
-        Verify(keys.TrySet(5, 7, 10) && reserved.Count == 2 && !keys.IsInput(input) && !keys.IsMode(show),
+        Verify(keys.TrySet(ShortcutKey.Function(5, 7), ShortcutKey.Function(5, 10)) && reserved.Count == 2 && !keys.IsInput(input) && !keys.IsMode(show),
             "queued messages for old shortcuts ignored");
         keys.ClearMode();
         Verify(keys.HasInput && reserved.Count == 1 && reserved.Values.Single() == (0x4005u, 118u),
             "removing video binding keeps the emergency shortcut");
+        Verify(keys.TrySet(new ShortcutKey(65, 6), new ShortcutKey(121)) &&
+            reserved.Values.Contains((0x4006u,65u)) && reserved.Values.Contains((0x4000u,121u)),
+            "independent global shortcut masks and standalone F10");
         keys.Clear();
         Verify(!keys.HasInput && reserved.Count == 0 && !keys.IsInput(0) && !keys.IsMode(0),
             "disconnect releases both shortcuts");

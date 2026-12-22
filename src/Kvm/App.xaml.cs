@@ -101,7 +101,8 @@ public partial class App : Application
             var size = new Size(1366, 768);
             content.Measure(size);
             content.Arrange(new Rect(size));
-            if (content.ActualWidth <= 0 || content.ActualHeight <= 0 || overlay.AllowsTransparency != crossing.HasValue)
+            if (content.ActualWidth <= 0 || content.ActualHeight <= 0 || !overlay.AllowsTransparency ||
+                overlay.Cursor != System.Windows.Input.Cursors.None || overlay.ShowInTaskbar)
                 throw new InvalidOperationException("Invalid control window.");
         }
         Console.WriteLine("PASS control window layouts (manual and edge).");

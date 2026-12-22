@@ -12,17 +12,16 @@ public partial class MainWindow
     private EdgeMap edgeMap = EdgeMap.Empty;
     private string edgePath = "", secondPath = "";
     private Crossing? LocalRule => edge == Edge.Off || paused ? null :
-        new(edge, edgeDelay, 0, guardSize, zoneFrom, zoneTo);
+        new(edge, EffectiveDelay, 0, guardSize, zoneFrom, zoneTo);
     private void ReloadEdgeMap()
     {
         if (hwnd != 0) edgeMap = new(DesktopEdge.Inventory(), edgePath, secondPath);
     }
-    private int edgeDelay = 200;
+    private int edgeDelay;
+    private int EffectiveDelay => Crossing.EffectiveDelay(edgeDelay, edgeMap.HasPair, link?.SupportsV8 != false);
     private readonly EdgeGate gate = new();
     private readonly EdgeGate otherGate = new();
-    private readonly DispatcherTimer watchEdge = new() { Interval = TimeSpan.FromMilliseconds(25) };
-    private Window? prompt;
-    private long promptUntil;
+    private readonly DispatcherTimer watchEdge = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(8) };
 
     private void ConnectEdges(Link session)
     {
@@ -49,9 +48,11 @@ public partial class MainWindow
 
     private void RefreshEdgeTimer()
     {
+        if (sendingDrag is { } drag && (link != drag.Session || !controller && !drag.Session.Active))
+            FinishDrag(drag);
+        if (sendingDrag == null) CloseDropZone();
         gate.Reset();
         otherGate.Reset();
-        ClosePrompt();
         if (link != null && !DisplayPending)
             link.ConfigureEdges(edgeMap, controller ? LocalRule : null);
         watchEdge.IsEnabled = link != null && !link.Video.Busy && !DisplayPending && (controller
@@ -66,13 +67,9 @@ public partial class MainWindow
         if (session == null || starting || control != null || session.Video.Busy || DisplayPending ||
             monitorLabels.Count != 0) return;
         long now = Environment.TickCount64;
-        if (prompt != null)
-        {
-            if (now >= promptUntil) ClosePrompt();
-            return;
-        }
         var (id, route) = session.Current;
         var state = session.Edges;
+        if (WatchDrag(session, state)) return;
         if (session.MappedEdges && !state.Ready) { gate.Reset(); otherGate.Reset(); return; }
         if (state.Paired && state.Rule is Crossing rule && state.Routes is { First: { } first, Second: { } second })
         {
@@ -93,11 +90,11 @@ public partial class MainWindow
         var track = state.Track;
         if (controller && id == 0)
         {
-            var position = gate.Sample(DesktopEdge.Read(track), edge, edgeDelay, now, guardSize, zoneFrom, zoneTo, track);
+            var position = gate.Sample(DesktopEdge.Read(track), edge, EffectiveDelay, now, guardSize, zoneFrom, zoneTo, track);
             if (position is int offset && DesktopEdge.Free)
             {
                 if (BlockedByApp()) Footer.Text = "Переход отключён для активной программы.";
-                else _ = StartControl(new Crossing(edge, edgeDelay, offset, guardSize, zoneFrom, zoneTo));
+                else _ = StartControl(new Crossing(edge, EffectiveDelay, offset, guardSize, zoneFrom, zoneTo));
             }
         }
         else if (!controller && route is Crossing entry)
@@ -106,50 +103,6 @@ public partial class MainWindow
                 entry.Guard, entry.From, entry.To, track);
             if (position is int offset && DesktopEdge.Free) session.OfferReturn(id, offset);
         }
-    }
-
-    // Windows can deny foreground activation when another process owns focus.
-    // Offer an explicit click instead of forwarding input from the background.
-    private void ShowPrompt(Link session, Crossing crossing)
-    {
-        var button = new Button { Content = "Перейти на " + peerName, Style = (Style)FindResource("Primary") };
-        var area = SystemParameters.WorkArea;
-        var popup = new Window { Title = "ULTAX KVM", Content = button, ShowInTaskbar = false,
-            FontFamily = FontFamily, WindowStyle = WindowStyle.None, ShowActivated = false, Topmost = true,
-            ResizeMode = ResizeMode.NoResize, SizeToContent = SizeToContent.WidthAndHeight,
-            Background = Paint.B("#15181D"), MaxWidth = area.Width * 0.75 };
-        button.Click += (_,_) =>
-        {
-            if (session == link && prompt == popup) _ = StartControl(crossing);
-        };
-        popup.Closed += (_,_) => { if (prompt == popup) prompt = null; };
-        popup.ContentRendered += (_,_) =>
-        {
-            if (prompt != popup) return;
-            if (session.Edges.Routes.At(crossing.Side) is { } track)
-            {
-                ControlWindow.PlacePrompt(popup, track, crossing.Offset);
-                return;
-            }
-            double x = area.Width - popup.ActualWidth, y = area.Height - popup.ActualHeight;
-            popup.Left = area.Left + (crossing.Side switch
-            {
-                Edge.Left => 8, Edge.Right => x - 8, _ => x * crossing.Offset / 65535.0
-            });
-            popup.Top = area.Top + (crossing.Side switch
-            {
-                Edge.Top => 8, Edge.Bottom => y - 8, _ => y * crossing.Offset / 65535.0
-            });
-        };
-        promptUntil = Environment.TickCount64 + 4000;
-        prompt = popup;
-        popup.Show();
-    }
-
-    private void ClosePrompt()
-    {
-        prompt?.Close();
-        prompt = null;
     }
 
     private static string SideLabel(Edge side) => side switch
@@ -187,7 +140,7 @@ public partial class MainWindow
         EdgeLink.Content = paused ? "Переход на паузе" :
             link?.MappedEdges == true && state.Rule != null && !state.Ready ? "Проверить экраны" :
             receiving ? "Монитор приёма" : edgeMap.HasPair ? "Между экранами" :
-            side == Edge.Off ? "Настроить переход" : $"{SideLabel(side)}  ·  {edgeDelay} мс";
+            side == Edge.Off ? "Настроить переход" : $"{SideLabel(side)}  ·  {EffectiveDelay} мс";
         EdgeLink.Foreground = Paint.B("#F2C681");
         AutomationProperties.SetName(EdgeLink, "Переход через край. " + EdgeLink.Content);
     }
@@ -220,7 +173,7 @@ public partial class MainWindow
         {
             var info = Section("Как перейти на ПК B",
                 "На любом из двух мониторов задержите курсор в полосе шириной 8 пкс у общей границы. " +
-                "Быстрое пересечение оставит ввод на ПК A. На ПК B выберите край возврата. Esc вернёт курсор на исходный монитор.");
+                $"Быстрое пересечение оставит ввод на ПК A. На ПК B выберите край возврата. {ReturnLabel} вернёт курсор на исходный монитор.");
             if (link != null) AddPauseButton(info);
         }
         else RenderSideChoice();
@@ -228,7 +181,7 @@ public partial class MainWindow
         RenderTiming();
         RenderEdgeRules();
         if (!edgeMap.HasPair)
-            Section("Возврат на этот ПК", "Задержите курсор у встречного края выбранного монитора на ПК B или нажмите Esc. При удержании клавиш или кнопок мыши переход заблокирован.");
+            Section("Возврат на этот ПК", $"Подведите курсор к встречному краю монитора на ПК B или нажмите {ReturnLabel}. Для обычного перехода отпустите клавиши и кнопки мыши.");
     }
 
     private void AddPauseButton(Panel setup)
@@ -279,9 +232,9 @@ public partial class MainWindow
 
     private void RenderTiming()
     {
-        var timing = Section("Задержка у края", "Курсор должен оставаться у края указанное время. Задержка действует в обе стороны.");
+        var timing = Section("Задержка у края", "0 мс — переход сразу. На общей границе двух мониторов и для старых версий минимум 50 мс.");
         var row = Row(timing);
-        foreach (int delay in new[] { 50, 100, 200, 350, 500, 750 })
+        foreach (int delay in new[] { 0, 50, 100, 200, 350, 500, 750 })
         {
             var b = AddButton(row, delay + " мс", () =>
             {

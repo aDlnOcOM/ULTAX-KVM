@@ -106,7 +106,7 @@ internal static partial class SelfTest
         b.TextArrived += item => atB.Writer.TryWrite(item);
         a.ClipStatus += message => fromA.Writer.TryWrite(message);
         b.ClipStatus += message => fromB.Writer.TryWrite(message);
-        Verify(!a.OfferText("blocked", 41, a.Access) && !b.Access.Receive, "new sessions start with clipboard disabled");
+        Verify(!a.OfferText("blocked", 41, a.Access) && !b.Access.Receive, "link waits for both profile permissions");
         a.SetAccess(Share.Send);
         await Until(() => b.Access.Remote == Share.Send, ct);
         Verify(!a.OfferText("blocked", 41, a.Access), "sender alone cannot enable sharing");
@@ -133,6 +133,9 @@ internal static partial class SelfTest
         Verify(a.CanApply(received) && received.Text == reverse, "64 KiB binary framing over TLS");
         a.Acknowledge(received, true);
         await fromB.Reader.ReadAsync(ct);
+        if (a.SupportsV8)
+            await CheckDesktopTransfer(a, b, atA.Reader, atB.Reader, fromA.Reader, fromB.Reader, ct);
+        else Verify(a.Offer(Op.ClipImage, [1], 41, a.Access) == 0, "legacy peer only accepts text");
         a.SetAccess(Share.Off);
         await Until(() => b.Access.Remote == Share.Off, ct);
         Verify(!b.OfferText("blocked", 42, b.Access) && !a.Access.Receive, "revocation stops both directions");

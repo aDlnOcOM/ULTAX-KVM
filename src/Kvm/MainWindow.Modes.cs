@@ -26,7 +26,7 @@ public partial class MainWindow
         LoadScreens();
         if (!source.Available(screens, adapterPresent))
             videoNotice = "Источник недоступен. Обновите список экранов.";
-        else if (!hotkeys.TrySet(modifiers, key, ModeKey))
+        else if (!hotkeys.TrySet(bindings.Input, bindings.Show))
             videoNotice = "Сочетание занято. Откройте «Управление» и выберите другую клавишу.";
         else
         {

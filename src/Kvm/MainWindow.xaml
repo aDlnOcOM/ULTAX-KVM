@@ -23,7 +23,7 @@
           <StackPanel Orientation="Horizontal" Margin="21,0,0,0">
             <Image Width="25" Source="{StaticResource Logo}"/>
             <TextBlock Margin="10,0,0,0" FontWeight="Bold" FontSize="16">ULTAX <Run Foreground="#BCC2CC" FontWeight="Medium">KVM</Run></TextBlock>
-            <TextBlock Margin="12,1,0,0" FontSize="12" Foreground="{StaticResource Muted}">v0.1.1</TextBlock>
+            <TextBlock Margin="12,1,0,0" FontSize="12" Foreground="{StaticResource Muted}">v0.1.2</TextBlock>
           </StackPanel>
         </DockPanel>
       </Border>
@@ -152,16 +152,12 @@
                     <TextBlock Style="{StaticResource Title}">Горячие клавиши</TextBlock>
                   </DockPanel>
                   <DockPanel Grid.Row="2">
-                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
-                      <Border Style="{StaticResource Key}"><TextBlock x:Name="FirstMod">Ctrl</TextBlock></Border>
-                      <Border Style="{StaticResource Key}"><TextBlock x:Name="SecondMod">Alt</TextBlock></Border>
-                      <Border Style="{StaticResource Key}"><TextBlock x:Name="ShortcutText">F8</TextBlock></Border>
-                    </StackPanel>
+                    <Border DockPanel.Dock="Right" Style="{StaticResource Key}"><TextBlock x:Name="ShortcutText" MaxWidth="202" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}">Ctrl + Alt + F8</TextBlock></Border>
                     <TextBlock x:Name="ShortcutAction" Foreground="#C2C9D3">Переключить ПК</TextBlock>
                   </DockPanel>
                   <Border Background="{StaticResource Line}" Grid.Row="3"/>
                   <DockPanel Grid.Row="4">
-                    <Border DockPanel.Dock="Right" Style="{StaticResource Key}"><TextBlock x:Name="ReturnKey">Esc</TextBlock></Border>
+                    <Border DockPanel.Dock="Right" Style="{StaticResource Key}"><TextBlock x:Name="ReturnKey" MaxWidth="202" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}">Ctrl + Alt + Esc</TextBlock></Border>
                     <TextBlock x:Name="ReturnAction" Foreground="#C2C9D3">Вернуть управление</TextBlock>
                   </DockPanel>
                 </Grid>

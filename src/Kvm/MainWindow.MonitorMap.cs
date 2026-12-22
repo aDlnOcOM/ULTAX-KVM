@@ -31,7 +31,6 @@ public partial class MainWindow
         }
         gate.Reset();
         otherGate.Reset();
-        ClosePrompt();
         foreach (var screen in currentScreens)
         {
             var block = new StackPanel();
@@ -79,7 +78,7 @@ public partial class MainWindow
         if (map.HasPair && (map.Selected is not { } first || map.Second is not { } second ||
             side == Edge.Off || EdgeMap.SharedSide(first, second) != side)) return;
         Crossing? plan = side == Edge.Off || paused && direction == null ? null :
-            new(side, edgeDelay, 0, guardSize, zoneFrom, zoneTo);
+            new(side, Crossing.EffectiveDelay(edgeDelay, map.HasPair, link?.SupportsV8 != false), 0, guardSize, zoneFrom, zoneTo);
         if (link is { } session && !session.ConfigureEdges(map, controller ? plan : null))
         {
             Footer.Text = "Верните управление на ПК A перед сменой монитора.";
