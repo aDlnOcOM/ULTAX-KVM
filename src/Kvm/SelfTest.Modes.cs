@@ -1,4 +1,6 @@
 using System.IO;
+using System.Windows;
+using System.Windows.Controls;
 using Microsoft.Win32.SafeHandles;
 
 namespace Ultax;
@@ -14,6 +16,31 @@ public partial class MainWindow
             throw new InvalidOperationException("Invalid caption hit test");
         Console.WriteLine("PASS Windows 11 snap hit area, resize border and negative monitor coordinates");
         var window = new MainWindow(true);
+        window.Switch(View.Options);
+        var card = (StackPanel)((Border)window.Body.Children[0]).Child;
+        var grid = card.Children.OfType<Grid>().Single();
+        var cells = grid.Children.OfType<DockPanel>().ToArray();
+        var fields = cells.Select(cell => (Button)cell.Children[1]).ToArray();
+        static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        string Value(int i) => ((TextBlock)fields[i].Content).Text;
+        if (grid.ColumnDefinitions.Count != 2 || cells.Length != 3 || cells.Any(cell => Grid.GetColumn(cell) != 1)
+            || Value(1) != "Ctrl + Alt + Esc") throw new InvalidOperationException("Invalid shortcut menu");
+        Click(fields[1]);
+        if (window.activeRecorder == null || Value(1) != "Нажмите клавишу…") throw new InvalidOperationException("Not recording");
+        var stale = window.activeRecorder;
+        window.activeRecorder(new(27, 1, 1));
+        stale(new(121));
+        if (window.activeRecorder != null || Value(1) != "LAlt + Esc") throw new InvalidOperationException("Repeated capture");
+        Click(fields[2]);
+        window.activeRecorder!(new(121));
+        Click((Button)cells[1].Children[0]);
+        if (Value(1) != "Ctrl + Alt + Esc" || Value(2) != "F10") throw new InvalidOperationException("Row reset");
+        Click(fields[0]);
+        Click(fields[0]);
+        if (window.activeRecorder != null || Value(0) != "Ctrl + Alt + F8") throw new InvalidOperationException("Record cancellation");
+        Click((Button)card.Children.OfType<WrapPanel>().Single().Children[1]);
+        if (Value(2) != "Ctrl + Alt + F9") throw new InvalidOperationException("Reset bindings");
+        Console.WriteLine("PASS two-column WPF hotkey menu, single recording, reset one/all and cancellation");
         var custom = new KeyBindings(new(75, 6), new(27, 1, 1), new(121));
         if (!window.ApplyBindings(custom) || window.hotkeys.HasInput ||
             window.ApplyBindings(custom with { Show = custom.Input }) ||
