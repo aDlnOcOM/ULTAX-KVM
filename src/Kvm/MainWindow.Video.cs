@@ -153,7 +153,7 @@ public partial class MainWindow
             {
                 addingDisplay = null;
                 RefreshEdgeTimer();
-                if (current is View.Video or View.Home or View.Connection) Switch(current);
+                if (current is View.Video or View.Home or View.Connection or View.Edges) Switch(current);
             }
         }
     }
@@ -195,7 +195,7 @@ public partial class MainWindow
             }
             RefreshEdgeTimer();
             UpdateVideoBadge();
-            if (current is View.Video or View.Home or View.Connection) Switch(current);
+            if (current is View.Video or View.Home or View.Connection or View.Edges) Switch(current);
             if (next.Busy && !controller && !next.Accepted)
             {
                 Footer.Text = "Запрос на показ экрана. Откройте «Трансляция».";

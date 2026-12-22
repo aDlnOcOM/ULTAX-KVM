@@ -57,4 +57,4 @@ if ($Preview) {
 Copy-Item -LiteralPath '.\README.md', '.\LICENSE' -Destination $output -Force
 New-Item -ItemType Directory -Path "$output\docs" -Force | Out-Null
 Copy-Item -LiteralPath '.\docs\virtual-display.md' -Destination "$output\docs" -Force
-Compress-Archive -Path $output -DestinationPath '.\dist\ULTAXKVM-0.0.7-win-x64.zip' -Force
+Compress-Archive -Path $output -DestinationPath '.\dist\ULTAXKVM-0.0.8-win-x64.zip' -Force

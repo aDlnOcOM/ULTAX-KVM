@@ -23,7 +23,7 @@ public partial class MainWindow
     private static string ProfilePath => Path.ChangeExtension(SettingsFile, ".json");
     private string ProfileName => book.Devices.GetValueOrDefault(selectedId)?.Label ?? "По умолчанию";
     private Settings Snapshot() => new(key, (int)Math.Round(speed * 100), edge, edgeDelay,
-        guardSize, zoneFrom, zoneTo, modifiers, exclusions, volume, resolution, videoMbps, modeKey);
+        guardSize, zoneFrom, zoneTo, modifiers, exclusions, volume, resolution, videoMbps, modeKey, edgePath);
 
     private void LoadProfiles()
     {
@@ -54,6 +54,8 @@ public partial class MainWindow
         modeKey = opt.ModeKey;
         speed = opt.Speed / 100.0;
         edge = opt.Side;
+        edgePath = opt.EdgeDisplay;
+        ReloadEdgeMap();
         edgeDelay = opt.Delay;
         guardSize = opt.Guard;
         zoneFrom = opt.From;
@@ -147,7 +149,7 @@ public partial class MainWindow
             AddButton(actions, "Использовать адрес", () => { destination = item.Address; Switch(View.Connection); });
         }
         Section("Сохранение на этом ПК",
-            "Для каждого устройства хранятся имя, последний адрес, скорость мыши, сочетание клавиш и правила перехода. Подключение и обмен текстом требуют нового разрешения.");
+            "Для каждого устройства хранятся имя, последний адрес, скорость мыши, сочетания клавиш, монитор и правила перехода. Подключение и обмен текстом требуют нового разрешения.");
     }
 
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint handle, out uint process);
@@ -186,6 +188,7 @@ public partial class MainWindow
             }
             (zoneFrom, zoneTo, guardSize) = (start, end, protect);
             RefreshEdgeTimer();
+            Switch(View.Edges);
             SaveOptions();
         }, true);
         var apps = Section("Исключения для программ", "Отключите переход с этого ПК при активном окне программы. Перечислите имена файлов через запятую. Горячая клавиша останется доступной.");

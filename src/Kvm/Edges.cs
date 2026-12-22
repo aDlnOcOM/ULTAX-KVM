@@ -49,10 +49,12 @@ internal readonly record struct ScreenPoint(int Width, int Height, int X, int Y)
     internal int Span(Edge edge) => (Vertical(edge) ? Height : Width) - 1;
     internal int Fraction(Edge edge) => (int)Math.Round(Along(edge) * 65535.0 / Span(edge));
 
-    internal (int X, int Y) Landing(Edge edge, int offset)
+    internal (int X, int Y) Landing(Edge edge, int offset) =>
+        LandingAt(edge, (int)Math.Round(Span(edge) * (offset / 65535.0)));
+
+    internal (int X, int Y) LandingAt(Edge edge, int along)
     {
         const int inset = 24;
-        int along = (int)Math.Round(Span(edge) * (offset / 65535.0));
         return edge switch
         {
             Edge.Left => (inset, along), Edge.Right => (Width - 1 - inset, along),
@@ -67,20 +69,25 @@ internal sealed class EdgeGate
 {
     private bool armed;
     private long? since;
+    private EdgeTrack? track;
+    private int segment;
     private (Edge, int, int, int, int, int, int) layout;
 
     internal void Reset() { since = null; armed = false; }
 
-    internal int? Sample(ScreenPoint point, Edge edge, int delay, long now, int guard = 32, int from = 0, int to = 100)
+    internal int? Sample(ScreenPoint point, Edge edge, int delay, long now, int guard = 32, int from = 0,
+        int to = 100, EdgeTrack? mapped = null)
     {
         var next = (edge, delay, point.Width, point.Height, guard, from, to);
-        if (layout != next) { Reset(); layout = next; }
+        if (layout != next || mapped != track) { Reset(); layout = next; track = mapped; }
         if (!point.Valid || edge == Edge.Off) { Reset(); return null; }
         int distance = point.Distance(edge);
         int along = point.Along(edge);
         if (distance >= 12) armed = true;
         int span = point.Span(edge);
-        if (!armed || distance != 0 || along < guard || span - along < guard ||
+        int part = track?.Segment(along) ?? 0;
+        if (part != segment) { since = null; segment = part; }
+        if (!armed || distance != 0 || part < 0 || along < guard || span - along < guard ||
             along * 100 < span * from || along * 100 > span * to)
         {
             since = null;
@@ -89,7 +96,7 @@ internal sealed class EdgeGate
         since ??= now;
         if (now - since < delay) return null;
         Reset();
-        return point.Fraction(edge);
+        return track == null ? point.Fraction(edge) : track.Offset(along);
     }
 }
 
@@ -104,6 +111,7 @@ internal static class DesktopEdge
     }
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int metric);
     [DllImport("user32.dll")] private static extern bool GetCursorInfo(ref CursorInfo info);
+    [DllImport("user32.dll")] private static extern bool GetClipCursor(out WindowRecovery.Bounds area);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
     [DllImport("UltaxInput.dll")] private static extern int UltaxBusy();
 
@@ -118,20 +126,42 @@ internal static class DesktopEdge
             SetCursorPos(point.X, point.Y);
     }
 
-    internal static ScreenPoint Read()
+    internal static ScreenPoint Read(EdgeTrack? track = null)
     {
         var c = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
-        if (!Single || !GetCursorInfo(ref c) || c.Flags != 1) return default;
+        if (!GetCursorInfo(ref c) || c.Flags != 1) return default;
+        if (track != null) return track.Point(c.X, c.Y);
+        if (!Single) return default;
         return new(GetSystemMetrics(0), GetSystemMetrics(1), c.X, c.Y);
     }
 
-    internal static bool Place(Edge edge, int offset)
+    internal static Display[] Inventory()
     {
-        if (edge == Edge.Off || offset is < 0 or > 65535 || !Single || DesktopInput.UltaxDesktopReady() == 0)
+        try { return VideoDevice.List(); }
+        catch (Exception error) when (error is IOException or DllNotFoundException or EntryPointNotFoundException)
+        { return []; }
+    }
+
+    internal static bool Allowed(WindowRecovery.Bounds area, int x, int y) =>
+        x >= area.Left && y >= area.Top && x < area.Right && y < area.Bottom;
+
+    private static bool Move(int x, int y) =>
+        GetClipCursor(out var area) && Allowed(area, x, y) && SetCursorPos(x, y);
+
+    internal static bool Place(Edge edge, int offset, EdgeTrack? track = null)
+    {
+        if (edge == Edge.Off || offset is < 0 or > 65535 || DesktopInput.UltaxDesktopReady() == 0)
             return false;
+        if (track != null)
+        {
+            if (track.Side != edge || !track.Matches(Inventory())) return false;
+            var position = track.Landing(offset);
+            return Move(position.X, position.Y);
+        }
+        if (!Single) return false;
         var screen = new ScreenPoint(GetSystemMetrics(0), GetSystemMetrics(1), 0, 0);
         if (!screen.Valid) return false;
         var (x, y) = screen.Landing(edge, offset);
-        return SetCursorPos(x, y);
+        return Move(x, y);
     }
 }

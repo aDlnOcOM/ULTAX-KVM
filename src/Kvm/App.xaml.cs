@@ -17,8 +17,15 @@ public partial class App : Application
         {
             try
             {
-                var displays = VideoDevice.List().Select(s => new { s.Name, s.Title, s.Width, s.Height, s.X, s.Y,
-                    Primary = (s.Flags & 1) != 0, Indirect = (s.Flags & 2) != 0, s.Ultax, s.Available });
+                var monitors = VideoDevice.List();
+                var displays = monitors.Select(s =>
+                {
+                    var map = new EdgeMap(monitors, s.Path);
+                    var edges = new[] { Edge.Left, Edge.Right, Edge.Top, Edge.Bottom }.ToDictionary(
+                        side => side.ToString(), side => map.Resolve(new Crossing(side, 200, 0), false).Track?.Length ?? 0);
+                    return new { s.Name, s.Title, s.Width, s.Height, s.X, s.Y, Primary = (s.Flags & 1) != 0,
+                        Indirect = (s.Flags & 2) != 0, s.Ultax, s.Available, DefaultEdgePixels = edges };
+                });
                 Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(
                     new { UltaxAdapter = VideoDevice.UltaxHasAdapter() == 1, Displays = displays }));
                 Shutdown(0);
@@ -42,6 +49,13 @@ public partial class App : Application
                 if (handle == 0) throw new InvalidOperationException("Missing native window handle.");
                 window.Close();
                 Console.WriteLine("PASS initialize and close the hidden main window");
+                var surface = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
+                    ShowActivated = false, ShowInTaskbar = false, AllowsTransparency = true };
+                var panel = new System.Windows.Interop.WindowInteropHelper(surface).EnsureHandle();
+                if (!ControlWindow.Fit(panel, new(1, 320, 180, 1, "DISPLAY1", "", "a", 12, 24)) || surface.IsVisible)
+                    throw new InvalidOperationException("Incorrect monitor bounds for an inactive surface");
+                surface.Close();
+                Console.WriteLine("PASS physical bounds of a hidden per-monitor WPF surface");
                 Ultax.MainWindow.CheckModeUI();
                 Task.Run(SelfTest.Run).GetAwaiter().GetResult();
                 Shutdown(0);
@@ -83,7 +97,7 @@ public partial class App : Application
         }
         Console.WriteLine("PASS control window layouts (manual and edge).");
         double minimum = double.PositiveInfinity;
-        const int states = 31;
+        const int states = 38;
         for (int i = 0; i < states * 2; ++i)
         {
             var window = new MainWindow(true);

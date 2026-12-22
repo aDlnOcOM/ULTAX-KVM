@@ -98,7 +98,7 @@ public partial class MainWindow
         checking = operation;
         RefreshEdgeTimer();
         UpdateVideoBadge();
-        if (current is View.Video or View.Home or View.Connection) Switch(current);
+        if (current is View.Video or View.Home or View.Connection or View.Edges) Switch(current);
         bool restored = false;
         try
         {
@@ -120,9 +120,10 @@ public partial class MainWindow
             videoNotice += acceptCurrent ? " Принято новое расположение экранов." : " Расположение экранов восстановлено.";
         }
         else LoadScreens();
+        ReloadEdgeMap();
         RefreshEdgeTimer();
         UpdateVideoBadge();
-        if (current is View.Video or View.Home or View.Connection) Switch(current);
+        if (current is View.Video or View.Home or View.Connection or View.Edges) Switch(current);
     }
 
     private bool RenderTransition()

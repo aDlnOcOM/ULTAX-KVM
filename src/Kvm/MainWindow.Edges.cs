@@ -9,6 +9,14 @@ namespace Ultax;
 public partial class MainWindow
 {
     private Edge edge;
+    private EdgeMap edgeMap = EdgeMap.Empty;
+    private string edgePath = "";
+    private Crossing? LocalRule => edge == Edge.Off || paused ? null :
+        new(edge, edgeDelay, 0, guardSize, zoneFrom, zoneTo);
+    private void ReloadEdgeMap()
+    {
+        if (hwnd != 0) edgeMap = new(DesktopEdge.Inventory(), edgePath);
+    }
     private int edgeDelay = 200;
     private readonly EdgeGate gate = new();
     private readonly DispatcherTimer watchEdge = new() { Interval = TimeSpan.FromMilliseconds(25) };
@@ -17,6 +25,13 @@ public partial class MainWindow
 
     private void ConnectEdges(Link session)
     {
+        session.EdgeChanged += () => Dispatcher.InvokeAsync(() =>
+        {
+            if (link != session) return;
+            RefreshEdgeTimer();
+            if (current == View.Edges && controller) updateMapStatus?.Invoke();
+            else if (current is View.Edges or View.Home) Switch(current);
+        });
         session.ReturnOffered += (id, offset) => Dispatcher.InvokeAsync(() =>
         {
             if (link == session && control?.RequestId == id && session.Current.Id == id && DesktopEdge.Free)
@@ -26,7 +41,7 @@ public partial class MainWindow
         {
             if (link != session || control?.RequestId != id) return;
             control.Close();
-            Footer.Text = "Переход отклонён. Проверьте число экранов и отпустите клавиши на втором ПК.";
+            Footer.Text = "Переход отклонён. Проверьте выбранные экраны и отпустите клавиши на втором ПК.";
         });
         RefreshEdgeTimer();
     }
@@ -35,15 +50,19 @@ public partial class MainWindow
     {
         gate.Reset();
         ClosePrompt();
+        if (link != null && !DisplayPending)
+            link.ConfigureEdges(edgeMap, controller ? LocalRule : null);
         watchEdge.IsEnabled = link != null && !link.Video.Busy && !DisplayPending && (controller
-            ? control == null && edge != Edge.Off && !paused
+            ? control == null && LocalRule != null &&
+                (link.MappedEdges ? link.Edges.Ready : DesktopEdge.Single && edgeMap.Selected != null)
             : link.Current.Route != null);
     }
 
     private void WatchEdge(object? sender, EventArgs args)
     {
         var session = link;
-        if (session == null || starting || control != null) return;
+        if (session == null || starting || control != null || session.Video.Busy || DisplayPending ||
+            monitorLabels.Count != 0) return;
         long now = Environment.TickCount64;
         if (prompt != null)
         {
@@ -51,9 +70,12 @@ public partial class MainWindow
             return;
         }
         var (id, route) = session.Current;
+        var state = session.Edges;
+        if (session.MappedEdges && !state.Ready) { gate.Reset(); return; }
+        var track = state.Track;
         if (controller && id == 0)
         {
-            var position = gate.Sample(DesktopEdge.Read(), edge, edgeDelay, now, guardSize, zoneFrom, zoneTo);
+            var position = gate.Sample(DesktopEdge.Read(track), edge, edgeDelay, now, guardSize, zoneFrom, zoneTo, track);
             if (position is int offset && DesktopEdge.Free)
             {
                 if (BlockedByApp()) Footer.Text = "Переход отключён для активной программы.";
@@ -62,8 +84,8 @@ public partial class MainWindow
         }
         else if (!controller && route is Crossing entry)
         {
-            var position = gate.Sample(DesktopEdge.Read(), entry.Reverse, entry.Delay, now,
-                entry.Guard, entry.From, entry.To);
+            var position = gate.Sample(DesktopEdge.Read(track), entry.Reverse, entry.Delay, now,
+                entry.Guard, entry.From, entry.To, track);
             if (position is int offset && DesktopEdge.Free) session.OfferReturn(id, offset);
         }
     }
@@ -86,6 +108,11 @@ public partial class MainWindow
         popup.ContentRendered += (_,_) =>
         {
             if (prompt != popup) return;
+            if (session.Edges.Track is { } track)
+            {
+                ControlWindow.PlacePrompt(popup, track, crossing.Offset);
+                return;
+            }
             double x = area.Width - popup.ActualWidth, y = area.Height - popup.ActualHeight;
             popup.Left = area.Left + (crossing.Side switch
             {
@@ -137,8 +164,11 @@ public partial class MainWindow
         Grid.SetColumn(LocalCaption, vertical || swap ? 2 : 0);
         Grid.SetColumn(OtherMonitor, vertical || swap ? 0 : 2);
         Grid.SetColumn(PeerCaption, swap ? 0 : 2);
-        EdgeLink.Visibility = receiving ? Visibility.Collapsed : Visibility.Visible;
+        EdgeLink.Visibility = !receiving || link?.MappedEdges == true ? Visibility.Visible : Visibility.Collapsed;
+        var state = link?.Edges ?? default;
         EdgeLink.Content = paused ? "Переход на паузе" :
+            link?.MappedEdges == true && state.Rule != null && !state.Ready ? "Проверить экраны" :
+            receiving ? "Монитор приёма" :
             side == Edge.Off ? "Настроить переход" : $"{SideLabel(side)}  ·  {edgeDelay} мс";
         EdgeLink.Foreground = Paint.B("#F2C681");
         AutomationProperties.SetName(EdgeLink, "Переход через край. " + EdgeLink.Content);
@@ -164,8 +194,12 @@ public partial class MainWindow
 
     private void RenderEdges()
     {
-        var setup = Section("Где находится второй экран?",
-            "Золотой экран — этот ПК. Зелёный — второй ПК. Выберите его положение на управляющем компьютере.");
+        bool receiving = link is { Controller: false };
+        bool mapFirst = receiving || edgeMap.Screens.Count != 1 || edgePath.Length > 0;
+        if (mapFirst) RenderMonitorMap(receiving);
+        if (receiving) return;
+        var setup = Section("Где находится второй ПК?",
+            "Выберите сторону перехода с этого компьютера. Золотой экран обозначает этот ПК, зелёный — второй ПК.");
         var choices = new System.Windows.Controls.Primitives.UniformGrid { Columns = 5, Margin = new(-4,15,-4,0) };
         setup.Children.Add(choices);
         if (link is { Controller: true } && edge != Edge.Off)
@@ -201,6 +235,7 @@ public partial class MainWindow
             if (side == edge) selectedSide = choice;
             choices.Children.Add(choice);
         }
+        if (!mapFirst) RenderMonitorMap(false);
         var timing = Section("Задержка у края", "Курсор должен оставаться у края указанное время. Задержка действует в обе стороны.");
         var row = Row(timing);
         foreach (int delay in new[] { 50, 100, 200, 350, 500, 750 })
@@ -217,11 +252,7 @@ public partial class MainWindow
             if (delay == edgeDelay) selectedDelay = b;
         }
         RenderEdgeRules();
-        Section("Возврат на этот ПК", link is { Controller: false }
-            ? "Этот ПК принимает ввод. Расположение экранов и задержку задаёт управляющий ПК."
-            : !DesktopEdge.Single && hwnd != 0
-            ? "Подключено несколько экранов. Для переключения используйте горячую клавишу."
-            : "Задержите курсор у встречного края второго экрана или нажмите Esc. При удержании клавиш или кнопок мыши переход заблокирован.");
+        Section("Возврат на этот ПК", "Задержите курсор у встречного края выбранного монитора на ПК B или нажмите Esc. При удержании клавиш или кнопок мыши переход заблокирован.");
     }
 
     private Button? selectedSide, selectedDelay;

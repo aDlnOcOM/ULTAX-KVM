@@ -82,6 +82,7 @@ public partial class MainWindow : Window
             Height = Math.Max(MinHeight, Math.Min(Height, SystemParameters.WorkArea.Height-20));
             Width = Math.Max(MinWidth, Math.Min(Width, SystemParameters.WorkArea.Width-20));
             MaxHeight = SystemParameters.WorkArea.Height;
+            ReloadEdgeMap();
             RefreshKey();
         };
         StateChanged += (_,_) => Root.Margin = WindowState == WindowState.Maximized ? new Thickness(6) : new Thickness(0);
@@ -91,6 +92,7 @@ public partial class MainWindow : Window
             if (DesktopInput.NeedsCleanup && DesktopInput.UltaxDesktopReady() != 0) new DesktopInput().Release();
         };
         watchEdge.Tick += WatchEdge;
+        hideLabels.Tick += (_,_) => CloseMonitorLabels();
         soundTimer.Tick += (_,_) => UpdateSoundMeter();
         check.Start();
         SystemEvents.SessionSwitch += SessionChanged;
@@ -103,6 +105,7 @@ public partial class MainWindow : Window
             SystemEvents.DisplaySettingsChanged -= DisplayChanged;
             SystemEvents.PowerModeChanged -= PowerChanged;
             check.Stop();
+            CloseMonitorLabels();
             Cancel("");
             hotkeys.Clear();
         };
@@ -118,6 +121,7 @@ public partial class MainWindow : Window
         else
         {
             VideoDisplaysChanged();
+            ReloadEdgeMap();
             RefreshEdgeTimer();
             if (current == View.Edges) Switch(current);
         }
@@ -161,7 +165,12 @@ public partial class MainWindow : Window
     private void HomeClick(object sender, RoutedEventArgs e) => Switch(View.Home);
     private void ConnectClick(object sender, RoutedEventArgs e) => Switch(View.Connection);
     private void OptionsClick(object sender, RoutedEventArgs e) => Switch(View.Options);
-    private void EdgesClick(object sender, RoutedEventArgs e) => Switch(View.Edges);
+    private void EdgesClick(object sender, RoutedEventArgs e)
+    {
+        ReloadEdgeMap();
+        RefreshEdgeTimer();
+        Switch(View.Edges);
+    }
     private void HelpClick(object sender, RoutedEventArgs e) => Switch(View.Help);
     private void ProfilesClick(object sender, RoutedEventArgs e) => Switch(View.Profiles);
     private void ClipboardClick(object sender, RoutedEventArgs e) => Switch(View.Clipboard);
@@ -181,6 +190,8 @@ public partial class MainWindow : Window
 
     private void Switch(View next)
     {
+        CloseMonitorLabels();
+        updateMapStatus = null;
         current = next;
         var pages = new[] {HomeNav, ConnectNav, OptionsNav, HelpNav, EdgesNav, ProfilesNav, ClipboardNav, AudioNav, VideoNav};
         for (int i = 0; i < pages.Length; ++i) pages[i].Tag = (int)next == i ? "Current" : null;
@@ -455,7 +466,7 @@ public partial class MainWindow : Window
             book.Remember(pair.Device, peerName, ((IPEndPoint)socket.Client.RemoteEndPoint!).Address.ToString());
             SelectProfile(pair.Device);
             if (!Persist()) status = "Профиль действует только до выхода.";
-            using var session = new Link(initiating, new DesktopInput(), NativeClip.GetClipboardSequenceNumber);
+            using var session = new Link(initiating, new DesktopInput(), NativeClip.GetClipboardSequenceNumber, pair.SupportsEdgeMap);
             link = session;
             ConnectSound(session, pair, ((IPEndPoint)socket.Client.LocalEndPoint!).Address,
                 ((IPEndPoint)socket.Client.RemoteEndPoint!).Address);
@@ -469,7 +480,7 @@ public partial class MainWindow : Window
                 if (on && initiating) control?.Granted(peerName);
                 if (!initiating) ShowWarning(on);
                 RefreshEdgeTimer();
-                if (current is View.Home or View.Connection) Switch(current);
+                if (current is View.Home or View.Connection or View.Edges) Switch(current);
                 else Footer.Text = on ? (initiating ? "Ввод на " : "Ввод от ") + peerName : "Ввод на этом ПК";
             });
             Switch(initiating ? View.Home : View.Connection);
@@ -556,12 +567,24 @@ public partial class MainWindow : Window
         starting = true;
         try
         {
+            CloseMonitorLabels();
             ClosePrompt();
             if (passage != null && !DesktopEdge.Free) return;
             for (int i = 0; i < 30 && DesktopInput.ModifiersHeld(); ++i) await Task.Delay(40);
             if (link != session || session.Video.Busy || DisplayPending) return;
             if (DesktopInput.ModifiersHeld()) { Footer.Text = "Отпустите клавиши и повторите переключение."; return; }
-            var capture = new ControlWindow(session,peerName,speed,passage);
+            var track = session.Edges.Track;
+            var monitors = DesktopEdge.Inventory();
+            if (passage != null && session.MappedEdges &&
+                (track == null || !session.Edges.Ready || !track.Matches(monitors)))
+            {
+                ReloadEdgeMap();
+                RefreshEdgeTimer();
+                Footer.Text = "Переход недоступен. Проверьте схему в разделе «Экраны».";
+                return;
+            }
+            var capture = new ControlWindow(session, peerName, speed, passage, monitors,
+                passage != null ? track?.Monitor : null);
             control = capture;
             RefreshEdgeTimer();
             capture.Closed += (_,_) =>
@@ -570,13 +593,15 @@ public partial class MainWindow : Window
                 if (link != session) return;
                 Footer.Text = "Ввод на этом ПК";
                 RefreshEdgeTimer();
-                if (capture.FocusDenied)
+                if (capture.LayoutDenied)
+                    Footer.Text = "Не удалось открыть управление на всех экранах. Проверьте расположение мониторов.";
+                else if (capture.FocusDenied)
                 {
                     Footer.Text = $"Windows не передала фокус. Нажмите {Shortcut}.";
                     if (passage is Crossing denied) ShowPrompt(session, denied);
                 }
                 else if (passage is Crossing crossing && capture.RequestId != 0)
-                    DesktopEdge.Place(crossing.Side, capture.ReturnOffset);
+                    DesktopEdge.Place(crossing.Side, capture.ReturnOffset, track);
             };
             capture.Show();
             if (capture.IsVisible) capture.Activate();
@@ -586,7 +611,11 @@ public partial class MainWindow : Window
 
     internal void PreviewPage(int page)
     {
-        if (page >= 18)
+        if (page >= 31)
+        {
+            PreviewEdgeMap(page);
+        }
+        else if (page >= 18)
         {
             PreviewVideo(page);
         }
@@ -632,6 +661,7 @@ public partial class MainWindow : Window
         else if (page == 6)
         {
             edge = Edge.Right;
+            edgeMap = new([new(1, 1920, 1080, 1, "DISPLAY1", "", "a")], "");
             Switch(View.Edges);
         }
         else Switch((View)page);
@@ -642,7 +672,7 @@ public partial class MainWindow : Window
         Section("1. Подготовьте второй ПК", "Запустите ULTAX KVM на обоих ПК в одной локальной сети. На втором ПК откройте «Подключение». Выберите «Принимать управление».");
         Section("2. Подключитесь с этого ПК", "Введите IP-адрес второго ПК. Сверьте все пять групп кода на двух экранах. Подтвердите совпадение на обоих ПК.");
         Section("3. Передайте ввод", $"Нажмите «Управлять ПК» или {Shortcut}. Дождитесь надписи «Управление на…». Нажмите Esc для возврата. Изображение остаётся на каждом ПК.");
-        Section("4. Включите переход через край", "На управляющем ПК откройте «Экраны». Выберите сторону второго ПК. Задержите курсор у этого края. Для возврата используйте противоположный край второго экрана или Esc.");
+        Section("4. Включите переход через край", "Откройте «Экраны» на обоих ПК. На каждом ПК с несколькими мониторами выберите один. На ПК A задайте сторону ПК B. Задержите курсор на зелёном участке края. Для возврата используйте встречный край или Esc.");
         Section("5. Настройте общий буфер", "На обоих ПК откройте «Буфер обмена». Разрешите отправку на одном ПК и приём на другом. Скопируйте текст и дождитесь подтверждения доставки перед вставкой.");
         Section("6. Объедините звук", "Откройте «Звук» на обоих ПК. На ПК с наушниками выберите их и нажмите «Слушать второй ПК». На другом ПК выберите выход приложения и нажмите «Передавать звук». Для звука нужен TCP-порт 24831.");
         Section("7. Покажите экран", $"Откройте «Трансляция» на обоих ПК. На ПК A выберите источник и нажмите «Начать показ». На ПК B выберите «В окне» или «На весь экран». Для возврата к KVM нажмите {Shortcut}. Для видео нужен TCP-порт 24832.");

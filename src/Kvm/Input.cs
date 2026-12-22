@@ -25,14 +25,15 @@ internal sealed class DesktopInput : IInput
         new[] {16, 17, 18, 91, 92, 1, 2, 4}.Any(key => GetAsyncKeyState(key) < 0);
 
     internal static bool NeedsCleanup { get; private set; }
-    public bool Enter(Crossing crossing) => DesktopEdge.Free && DesktopEdge.Place(crossing.Reverse, crossing.Offset);
+    public bool Enter(Crossing crossing, EdgeTrack? track) =>
+        DesktopEdge.Free && DesktopEdge.Place(crossing.Reverse, crossing.Offset, track);
     public bool Apply(Frame f) => UltaxApply(f.Kind, f.X, f.Y) != 0;
     public void Release() => NeedsCleanup = UltaxEnd() == 0;
 }
 
 // A normal foreground window owns the controller's keyboard messages.
 // Switching to another app, Escape, timeout and closing all return control.
-internal sealed class ControlWindow : Window
+internal sealed partial class ControlWindow : Window
 {
     private readonly Link link;
     private readonly double speed;
@@ -45,7 +46,8 @@ internal sealed class ControlWindow : Window
     internal int RequestId { get; private set; }
     internal bool FocusDenied { get; private set; }
     internal int ReturnOffset { get; private set; }
-    internal ControlWindow(Link session, string peer, double factor, Crossing? crossing)
+    internal ControlWindow(Link session, string peer, double factor, Crossing? crossing,
+        Display[]? monitors = null, Display? selected = null)
     {
         link = session;
         speed = factor;
@@ -53,7 +55,7 @@ internal sealed class ControlWindow : Window
         Icon = (ImageSource)FindResource("Logo");
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
-        WindowState = WindowState.Maximized;
+        WindowState = monitors is { Length: > 1 } ? WindowState.Normal : WindowState.Maximized;
         Background = Paint.B("#0E1013");
         FontFamily = (FontFamily)FindResource("Inter");
         Cursor = Cursors.None;
@@ -101,6 +103,12 @@ internal sealed class ControlWindow : Window
                 Close();
                 return;
             }
+            if (monitors != null && !PrepareDisplays(monitors, selected, peer))
+            {
+                LayoutDenied = true;
+                if (!closing) Close();
+                return;
+            }
             if (crossing != null && !DesktopEdge.Free || DesktopInput.UltaxWatchMouse(hwnd) == 0)
             {
                 Close();
@@ -115,6 +123,8 @@ internal sealed class ControlWindow : Window
             closing = true;
             DesktopInput.UltaxWatchMouse(0);
             link.Return();
+            foreach (var panel in companions)
+                if (panel.IsVisible) panel.Close();
         };
     }
 

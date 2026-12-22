@@ -12,8 +12,10 @@ internal static partial class SelfTest
         public volatile bool Down;
         public volatile bool AllowEdge = true;
         public Crossing? LastEntry;
-        public bool Enter(Crossing crossing)
+        public EdgeTrack? LastTrack;
+        public bool Enter(Crossing crossing, EdgeTrack? track)
         {
+            LastTrack = track;
             LastEntry = crossing;
             return AllowEdge;
         }
@@ -116,7 +118,7 @@ internal static partial class SelfTest
         Verify(!source.Active && !sink.Down, "100 TLS edge round trips on four sides, simulated input");
     }
 
-    private static async Task Session(bool approve, int version = 5, bool benchmark = false)
+    private static async Task Session(bool approve, int version = 6, bool benchmark = false)
     {
         bool silent = version == 3;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -142,8 +144,9 @@ internal static partial class SelfTest
         using var rightPair = right.Result;
         Verify(leftPair.SupportsAudio == !silent && rightPair.SupportsAudio == !silent,
             silent ? "0.0.3 protocol fallback without audio" : "audio-capable pairing");
-        Verify(leftPair.SupportsVideo == (version == 5) && rightPair.SupportsVideo == (version == 5),
-            $"protocol 0.0.{version} negotiated video capability");
+        Verify(leftPair.SupportsVideo == (version >= 5) && rightPair.SupportsVideo == (version >= 5) &&
+            leftPair.SupportsEdgeMap == (version >= 6) && rightPair.SupportsEdgeMap == (version >= 6),
+            $"control protocol {version} negotiated video and edge capabilities");
         if (version == 4) return;
         Verify(left.Result.Device == rightId && right.Result.Device == leftId, "paired device IDs");
         using var outgoing = left.Result.Stream;
@@ -158,8 +161,8 @@ internal static partial class SelfTest
             return;
         }
         var sink = new FakeInput();
-        using var source = new Link(true, new FakeInput(), () => 41);
-        using var target = new Link(false, sink, () => 42);
+        using var source = new Link(true, new FakeInput(), () => 41, leftPair.SupportsEdgeMap);
+        using var target = new Link(false, sink, () => 42, rightPair.SupportsEdgeMap);
         if (silent)
         {
             var run = target.Run(incoming, ct);
@@ -189,7 +192,17 @@ internal static partial class SelfTest
         source.Return();
         await Until(() => !target.Active, ct);
         Verify(!sink.Down, "release on return");
-        await CheckRoundTrips(source, target, sink, ct);
+        if (leftPair.SupportsEdgeMap) await CheckMappedNetwork(source, target, sink, ct);
+        else
+        {
+            await CheckRoundTrips(source, target, sink, ct);
+            source.Dispose();
+            target.Dispose();
+            try { await Task.WhenAll(send, receive).WaitAsync(ct); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+            catch (IOException) when (send.IsCompleted && receive.IsCompleted) { }
+            return;
+        }
         await CheckAudioNetwork(source, target, leftPair, rightPair, ct);
         await MeasureVideo(leftPair, rightPair, 1280, 8, ct, legacy: true);
         await MeasureVideo(leftPair, rightPair, 1280, 8, ct, noDecoder: true);
@@ -213,6 +226,7 @@ internal static partial class SelfTest
         CheckCodecs();
         CheckClipboardConflicts();
         CheckEdges();
+        CheckEdgeMaps();
         Verify(DesktopInput.UltaxValidate(Op.Key, 30, 1) == 1 &&
                DesktopInput.UltaxValidate(Op.Key, 1, 1) == 0 &&
                DesktopInput.UltaxValidate(Op.Key, 0x15B, 1) == 0 &&
@@ -239,5 +253,6 @@ internal static partial class SelfTest
         await Session(false);
         await Session(true, 3);
         await Session(true, 4);
+        await Session(true, 5);
     }
 }

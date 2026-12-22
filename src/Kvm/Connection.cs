@@ -52,13 +52,14 @@ internal static class Lan
 internal sealed class PairingRejected : Exception;
 
 internal sealed record PairedConnection(SslStream Stream, string Name, Guid Device, X509Certificate2 Certificate,
-    byte[] PeerPin, bool SupportsAudio, bool SupportsVideo) : IDisposable
+    byte[] PeerPin, bool SupportsAudio, bool SupportsVideo, bool SupportsEdgeMap) : IDisposable
 {
     public void Dispose() { Stream.Dispose(); Certificate.Dispose(); }
 }
 
 internal static partial class Pairing
 {
+    private static readonly SslApplicationProtocol Mapped = new("ultax-kvm/6");
     private static readonly SslApplicationProtocol Protocol = new("ultax-kvm/5");
     private static readonly SslApplicationProtocol WithSound = new("ultax-kvm/4");
     private static readonly SslApplicationProtocol Legacy = new("ultax-kvm/3");
@@ -98,13 +99,14 @@ internal static partial class Pairing
     }
 
     internal static async Task<PairedConnection> Authenticate(TcpClient socket, bool controller,
-        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 5)
+        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 6)
     {
         socket.NoDelay = true;
         var cert = Identity();
         List<SslApplicationProtocol> protocols = maxVersion switch
         {
-            3 => [Legacy], 4 => [WithSound, Legacy], _ => [Protocol, WithSound, Legacy]
+            3 => [Legacy], 4 => [WithSound, Legacy], 5 => [Protocol, WithSound, Legacy],
+            _ => [Mapped, Protocol, WithSound, Legacy]
         };
         var stream = new SslStream(socket.GetStream(), false, Provisional);
         try
@@ -123,7 +125,8 @@ internal static partial class Pairing
                     EnabledSslProtocols = Allowed, ApplicationProtocols = protocols,
                     AllowRenegotiation = false, AllowTlsResume = false
                 }, ct);
-            bool video = stream.NegotiatedApplicationProtocol == Protocol;
+            bool mapped = stream.NegotiatedApplicationProtocol == Mapped;
+            bool video = mapped || stream.NegotiatedApplicationProtocol == Protocol;
             bool audio = video || stream.NegotiatedApplicationProtocol == WithSound;
             if (!stream.IsMutuallyAuthenticated || (!audio && stream.NegotiatedApplicationProtocol != Legacy) ||
                 stream.RemoteCertificate == null) throw new AuthenticationException();
@@ -153,7 +156,7 @@ internal static partial class Pairing
                 char.GetUnicodeCategory(c) is System.Globalization.UnicodeCategory.Format
                 or System.Globalization.UnicodeCategory.LineSeparator
                 or System.Globalization.UnicodeCategory.ParagraphSeparator)) throw new InvalidDataException();
-            return new(stream, host, peerId, cert, peer, audio, video);
+            return new(stream, host, peerId, cert, peer, audio, video, mapped);
         }
         catch { stream.Dispose(); cert.Dispose(); throw; }
     }
@@ -161,7 +164,8 @@ internal static partial class Pairing
 
 internal enum Op
 {
-    Ping = 1, Pong, Request, Grant, Release, ReturnEdge, Decline, Move = 10, Button, Wheel, Key,
+    Ping = 1, Pong, Request, Grant, Release, ReturnEdge, Decline, EdgePlan, EdgeReply,
+    Move = 10, Button, Wheel, Key,
     ClipMode = 20, ClipOffer, ClipPull, ClipData, ClipAck, ClipAbort,
     AudioChoice = 30,
     VideoOffer = 40, VideoAccept, VideoStop, VideoFrame, VideoAck, VideoFormat
@@ -185,14 +189,15 @@ internal readonly record struct Frame(Op Kind, int Id, int X = 0, int Y = 0)
 
 internal interface IInput
 {
-    bool Enter(Crossing crossing);
+    bool Enter(Crossing crossing, EdgeTrack? track);
     bool Apply(Frame frame);
     void Release();
 }
 
 // TCP provides ordering within this authenticated connection. Each takeover
 // uses a fresh grant id. A delayed grant can never reactivate local capture.
-internal sealed partial class Link(bool controller, IInput input, Func<uint>? revision = null) : IDisposable
+internal sealed partial class Link(bool controller, IInput input, Func<uint>? revision = null,
+    bool mappedEdges = false) : IDisposable
 {
     private readonly Channel<Frame> output = Channel.CreateBounded<Frame>(new BoundedChannelOptions(512)
         { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
@@ -221,7 +226,8 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
     {
         lock (gate)
         {
-            if (!controller || closed || active != 0 || pending != 0 || video.Busy) return 0;
+            if (!controller || closed || active != 0 || pending != 0 || video.Busy ||
+                crossing is Crossing edge && !AllowsEdge(edge)) return 0;
             askedAt = Environment.TickCount64;
             route = crossing;
             pending = ++serial;
@@ -266,6 +272,9 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
             if (packet.Id <= 0) throw new InvalidDataException();
             switch (packet.Kind)
             {
+                case Op.EdgePlan or Op.EdgeReply:
+                    ReceiveEdgePlan(packet);
+                    break;
                 case >= Op.ClipMode and <= Op.ClipAbort:
                     ReceiveClip(packet, block);
                     break;
@@ -288,7 +297,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                 case Op.Request when !controller && active == 0 && packet.Id > serial:
                     serial = packet.Id;
                     var requested = Crossing.Read(packet);
-                    if (video.Busy || requested is Crossing next && !input.Enter(next))
+                    if (video.Busy || requested is Crossing next && (!AllowsEdge(next) || !input.Enter(next, edgeTrack)))
                     {
                         Queue(new(Op.Decline, serial));
                         break;
