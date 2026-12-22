@@ -52,14 +52,15 @@ internal static class Lan
 internal sealed class PairingRejected : Exception;
 
 internal sealed record PairedConnection(SslStream Stream, string Name, Guid Device, X509Certificate2 Certificate,
-    byte[] PeerPin, bool SupportsAudio) : IDisposable
+    byte[] PeerPin, bool SupportsAudio, bool SupportsVideo) : IDisposable
 {
     public void Dispose() { Stream.Dispose(); Certificate.Dispose(); }
 }
 
 internal static partial class Pairing
 {
-    private static readonly SslApplicationProtocol Protocol = new("ultax-kvm/4");
+    private static readonly SslApplicationProtocol Protocol = new("ultax-kvm/5");
+    private static readonly SslApplicationProtocol WithSound = new("ultax-kvm/4");
     private static readonly SslApplicationProtocol Legacy = new("ultax-kvm/3");
     private const SslProtocols Allowed = SslProtocols.Tls12 | SslProtocols.Tls13;
     private static readonly UTF8Encoding HostEncoding = new(false, true);
@@ -97,11 +98,14 @@ internal static partial class Pairing
     }
 
     internal static async Task<PairedConnection> Authenticate(TcpClient socket, bool controller,
-        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, bool legacyOnly = false)
+        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 5)
     {
         socket.NoDelay = true;
         var cert = Identity();
-        List<SslApplicationProtocol> protocols = legacyOnly ? [Legacy] : [Protocol, Legacy];
+        List<SslApplicationProtocol> protocols = maxVersion switch
+        {
+            3 => [Legacy], 4 => [WithSound, Legacy], _ => [Protocol, WithSound, Legacy]
+        };
         var stream = new SslStream(socket.GetStream(), false, Provisional);
         try
         {
@@ -119,7 +123,8 @@ internal static partial class Pairing
                     EnabledSslProtocols = Allowed, ApplicationProtocols = protocols,
                     AllowRenegotiation = false, AllowTlsResume = false
                 }, ct);
-            bool audio = stream.NegotiatedApplicationProtocol == Protocol;
+            bool video = stream.NegotiatedApplicationProtocol == Protocol;
+            bool audio = video || stream.NegotiatedApplicationProtocol == WithSound;
             if (!stream.IsMutuallyAuthenticated || (!audio && stream.NegotiatedApplicationProtocol != Legacy) ||
                 stream.RemoteCertificate == null) throw new AuthenticationException();
 
@@ -148,7 +153,7 @@ internal static partial class Pairing
                 char.GetUnicodeCategory(c) is System.Globalization.UnicodeCategory.Format
                 or System.Globalization.UnicodeCategory.LineSeparator
                 or System.Globalization.UnicodeCategory.ParagraphSeparator)) throw new InvalidDataException();
-            return new(stream, host, peerId, cert, peer, audio);
+            return new(stream, host, peerId, cert, peer, audio, video);
         }
         catch { stream.Dispose(); cert.Dispose(); throw; }
     }
@@ -158,7 +163,8 @@ internal enum Op
 {
     Ping = 1, Pong, Request, Grant, Release, ReturnEdge, Decline, Move = 10, Button, Wheel, Key,
     ClipMode = 20, ClipOffer, ClipPull, ClipData, ClipAck, ClipAbort,
-    AudioChoice = 30
+    AudioChoice = 30,
+    VideoOffer = 40, VideoAccept, VideoStop, VideoFrame, VideoAck
 }
 
 internal readonly record struct Frame(Op Kind, int Id, int X = 0, int Y = 0)
@@ -215,7 +221,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
     {
         lock (gate)
         {
-            if (!controller || closed || active != 0 || pending != 0) return 0;
+            if (!controller || closed || active != 0 || pending != 0 || video.Busy) return 0;
             askedAt = Environment.TickCount64;
             route = crossing;
             pending = ++serial;
@@ -266,6 +272,9 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                 case Op.AudioChoice:
                     ReceiveAudioChoice(packet);
                     break;
+                case Op.VideoOffer or Op.VideoAccept or Op.VideoStop:
+                    ReceiveVideo(packet);
+                    break;
                 case Op.Ping:
                     Queue(new(Op.Pong, packet.Id));
                     break;
@@ -279,7 +288,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                 case Op.Request when !controller && active == 0 && packet.Id > serial:
                     serial = packet.Id;
                     var requested = Crossing.Read(packet);
-                    if (requested is Crossing next && !input.Enter(next))
+                    if (video.Busy || requested is Crossing next && !input.Enter(next))
                     {
                         Queue(new(Op.Decline, serial));
                         break;
@@ -375,6 +384,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                 var now = Environment.TickCount64;
                 ExpireClip(now);
                 ExpireAudio(now);
+                ExpireVideo(now);
                 if (now - responseAt >= 1500 || pending != 0 && now - askedAt >= 1500)
                     throw new TimeoutException();
                 if (ping == pong) Queue(new(Op.Ping, ++ping));
@@ -404,6 +414,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
             if (closed) return;
             closed = true;
             StopAudioLease();
+            RevokeVideo();
             ResetClip();
             active = pending = 0;
             route = null;

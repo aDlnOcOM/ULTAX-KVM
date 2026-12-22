@@ -19,7 +19,7 @@ public partial class MainWindow : Window
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
 
-    private enum View { Home, Connection, Options, Help, Edges, Profiles, Clipboard, Sound }
+    private enum View { Home, Connection, Options, Help, Edges, Profiles, Clipboard, Sound, Video }
     private View current;
     private IPAddress[] addresses;
     private int selectedIp;
@@ -53,10 +53,11 @@ public partial class MainWindow : Window
         OptionsNav.TabIndex = 4;
         ClipboardNav.TabIndex = 5;
         AudioNav.TabIndex = 6;
-        HelpNav.TabIndex = 7;
-        Action.TabIndex = 8;
-        EdgeLink.TabIndex = 9;
-        OtherMonitor.TabIndex = 10;
+        VideoNav.TabIndex = 7;
+        HelpNav.TabIndex = 8;
+        Action.TabIndex = 9;
+        EdgeLink.TabIndex = 10;
+        OtherMonitor.TabIndex = 11;
         addresses = preview ? [IPAddress.Parse("192.168.1.24")] : Lan.Addresses();
         if (!preview) LoadProfiles();
         LocalName.Text = preview ? "DESKTOP-A" : Environment.MachineName;
@@ -112,6 +113,7 @@ public partial class MainWindow : Window
             Cancel("Конфигурация экрана изменилась. Подключитесь заново.");
         else
         {
+            VideoDisplaysChanged();
             RefreshEdgeTimer();
             if (current == View.Edges) Switch(current);
         }
@@ -127,7 +129,9 @@ public partial class MainWindow : Window
         if (message == 0x312 && w == 1)
         {
             handled = true;
-            if (!controller) Cancel("Соединение закрыто на этом ПК.");
+            if (link?.Video.Busy == true) StopVideo();
+            else if (displayLease != null) ToggleAdapter();
+            else if (!controller) Cancel("Соединение закрыто на этом ПК.");
             else if (control != null) control.Close();
             else _ = StartControl();
         }
@@ -161,19 +165,21 @@ public partial class MainWindow : Window
 
     private async void ActionClick(object sender, RoutedEventArgs e)
     {
-        if (link is { Controller: true }) await StartControl();
+        if (link?.Video.Busy == true) Switch(View.Video);
+        else if (link is { Controller: true }) await StartControl();
         else Switch(View.Connection);
     }
 
     private void Switch(View next)
     {
         current = next;
-        var pages = new[] {HomeNav, ConnectNav, OptionsNav, HelpNav, EdgesNav, ProfilesNav, ClipboardNav, AudioNav};
+        var pages = new[] {HomeNav, ConnectNav, OptionsNav, HelpNav, EdgesNav, ProfilesNav, ClipboardNav, AudioNav, VideoNav};
         for (int i = 0; i < pages.Length; ++i) pages[i].Tag = (int)next == i ? "Current" : null;
         PageTitle.Text = next switch
         {
             View.Connection => "Подключение", View.Options => "Управление",
             View.Profiles => "Профили устройств", View.Clipboard => "Буфер обмена", View.Sound => "Общий звук",
+            View.Video => "Трансляция",
             View.Help => "Справка", View.Edges => "Расположение экранов", _ => "Рабочее место"
         };
         bool home = next == View.Home;
@@ -181,7 +187,8 @@ public partial class MainWindow : Window
         bool active = connected && link!.Active;
         Action.Visibility = Dashboard.Visibility = home ? Visibility.Visible : Visibility.Collapsed;
         Page.Visibility = home ? Visibility.Collapsed : Visibility.Visible;
-        ActionText.Text = connected ? (controller ? "Управлять ПК" : "Открыть сеанс") :
+        bool presenting = link?.Video.Busy == true;
+        ActionText.Text = presenting ? "К трансляции" : connected ? (controller ? "Управлять ПК" : "Открыть сеанс") :
             connecting != null ? "К подключению" : "Подключить ПК";
         ActionGlyph.Data = Geometry.Parse(connected || connecting != null ? "M2,8 H14 M9,3 L14,8 9,13" : "M8,2 V14 M2,8 H14");
         AutomationProperties.SetName(Action, ActionText.Text);
@@ -192,14 +199,17 @@ public partial class MainWindow : Window
         SecondMod.Text = modifiers == 3 ? "Alt" : "Shift";
         bool receiving = connected && !controller;
         UpdateDiagram(receiving);
-        ShortcutAction.Text = receiving ? "Отключить ПК" : "Переключить ПК";
-        ReturnKey.Text = receiving ? "Alt + F4" : "Esc";
-        ReturnAction.Text = receiving ? "Закрыть окно ULTAX KVM" : "Вернуть управление";
+        ShortcutAction.Text = presenting ? "Остановить показ" : displayLease != null ? "Отключить экран" :
+            receiving ? "Отключить ПК" : "Переключить ПК";
+        ReturnKey.Text = presenting ? (receiving ? "F11" : "Tab") : receiving ? "Alt + F4" : "Esc";
+        ReturnAction.Text = presenting ? (receiving ? "Полный экран в просмотре" : "Следующий элемент") :
+            receiving ? "Закрыть окно ULTAX KVM" : "Вернуть управление";
         RightMonitor.Number = connected ? 2 : 0;
         RightMonitor.InvalidateVisual();
         Wire.Linked = connected;
         Wire.InvalidateVisual();
-        ModeText.Text = connected ? (active ? "Удалённое управление" : "Соединение активно") :
+        ModeText.Text = presenting ? (videoReady ? "Трансляция экрана" : "Подготовка показа") :
+            connected ? (active ? "Удалённое управление" : "Соединение активно") :
             connecting != null ? "Подключение" : "Локальный режим";
         var alias = book.Devices.GetValueOrDefault(selectedId)?.Label;
         PeerName.Text = connected ? alias ?? peerName : "Второй компьютер";
@@ -212,6 +222,7 @@ public partial class MainWindow : Window
         SecureText.Text = connected ? $"Защищено  ·  {protocol}" : "Нет соединения";
         UpdateSharingIndicator();
         UpdateAudioBadge();
+        UpdateVideoBadge();
         soundMeter = null;
         soundStats = null;
         clipFeedback = null;
@@ -225,6 +236,7 @@ public partial class MainWindow : Window
         if (next == View.Edges) RenderEdges();
         if (next == View.Clipboard) RenderClipboard();
         if (next == View.Sound) RenderAudio();
+        if (next == View.Video) RenderVideo();
         if (next == View.Profiles) RenderProfiles();
         if (next == View.Help) RenderHelp();
     }
@@ -262,7 +274,7 @@ public partial class MainWindow : Window
     private void RenderOptions()
     {
         var p = Section("Переключение управления",
-            "На управляющем ПК сочетание передаёт ввод и возвращает его обратно. На принимающем ПК оно разрывает соединение.");
+            "В режиме KVM сочетание на ПК A переключает ввод. На ПК B оно разрывает соединение. Во время показа оно останавливает видео на обоих ПК.");
         var combo = Row(p);
         foreach (int mask in new[] { 3, 6, 5 })
         {
@@ -297,11 +309,13 @@ public partial class MainWindow : Window
     {
         if (link != null)
         {
-            var box = Section(peerName + "   ·   " + protocol, controller ?
+            var box = Section(peerName + "   ·   " + protocol, link.Video.Busy ?
+                $"Для возврата в режим KVM нажмите {Shortcut}. Для разрыва соединения нажмите «Отключить»." : controller ?
                 "Этот компьютер управляет вторым ПК. Ввод передаётся только из активного окна управления." :
                 $"Вы разрешили этому ПК управление. Для немедленного отключения нажмите {Shortcut} или кнопку ниже.");
             var buttons = Row(box);
-            if (controller) AddButton(buttons, "Управлять ПК", () => _ = StartControl(), true);
+            if (link.Video.Busy) AddButton(buttons, "К трансляции", () => Switch(View.Video), true);
+            else if (controller) AddButton(buttons, "Управлять ПК", () => _ = StartControl(), true);
             AddButton(buttons, "Буфер обмена", () => Switch(View.Clipboard));
             AddButton(buttons, "Звук", () => AudioClick(this, new()));
             AddButton(buttons, "Отключить", () => Cancel("Соединение закрыто."));
@@ -422,6 +436,8 @@ public partial class MainWindow : Window
             link = session;
             ConnectSound(session, pair, ((IPEndPoint)socket.Client.LocalEndPoint!).Address,
                 ((IPEndPoint)socket.Client.RemoteEndPoint!).Address);
+            ConnectVideo(session, pair, ((IPEndPoint)socket.Client.LocalEndPoint!).Address,
+                ((IPEndPoint)socket.Client.RemoteEndPoint!).Address);
             ConnectClipboard(session);
             ConnectEdges(session);
             session.Changed += on => Dispatcher.InvokeAsync(() =>
@@ -463,6 +479,7 @@ public partial class MainWindow : Window
         connecting = null;
         var session = link;
         link = null;
+        ClearVideo();
         ClearAudio();
         StopSharing();
         if (session != null) SelectProfile(priorId);
@@ -507,7 +524,13 @@ public partial class MainWindow : Window
     private async Task StartControl(Crossing? passage = null)
     {
         var session = link;
-        if (starting || session is not { Controller: true } || control != null) return;
+        if (starting || session is not { Controller: true } || session.Video.Busy || control != null) return;
+        if (displayLease != null)
+        {
+            videoNotice = "Сначала отключите виртуальный экран или начните показ.";
+            Switch(View.Video);
+            return;
+        }
         starting = true;
         try
         {
@@ -541,7 +564,11 @@ public partial class MainWindow : Window
 
     internal void PreviewPage(int page)
     {
-        if (page >= 14)
+        if (page >= 18)
+        {
+            PreviewVideo(page);
+        }
+        else if (page >= 14)
         {
             PreviewSound(page);
         }
@@ -596,6 +623,7 @@ public partial class MainWindow : Window
         Section("4. Включите переход через край", "На управляющем ПК откройте «Экраны». Выберите сторону второго ПК. Задержите курсор у этого края. Для возврата используйте противоположный край второго экрана или Esc.");
         Section("5. Настройте общий буфер", "На обоих ПК откройте «Буфер обмена». Разрешите отправку на одном ПК и приём на другом. Скопируйте текст и дождитесь подтверждения доставки перед вставкой.");
         Section("6. Объедините звук", "Откройте «Звук» на обоих ПК. На ПК с наушниками выберите их и нажмите «Слушать второй ПК». На другом ПК выберите выход приложения и нажмите «Передавать звук». Для звука нужен TCP-порт 24831.");
+        Section("7. Покажите экран", $"Откройте «Трансляция» на обоих ПК. На управляющем ПК выберите источник и нажмите «Начать показ». На втором ПК нажмите «Принять показ». Для возврата к KVM нажмите {Shortcut}. Для видео нужен TCP-порт 24832.");
         Section("Если соединения нет", $"Проверьте выбранный адрес и доступность TCP-порта {Lan.Port} в частной сети. Проверьте разрешение приложения в брандмауэре Windows. Для новой попытки запустите приём заново.");
     }
 }

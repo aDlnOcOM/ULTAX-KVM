@@ -13,6 +13,19 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args.Contains("--displays"))
+        {
+            try
+            {
+                var displays = VideoDevice.List().Select(s => new { s.Name, s.Title, s.Width, s.Height,
+                    Primary = (s.Flags & 1) != 0, Indirect = (s.Flags & 2) != 0, s.Ultax, s.Available });
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(
+                    new { UltaxAdapter = VideoDevice.UltaxHasAdapter() == 1, Displays = displays }));
+                Shutdown(0);
+            }
+            catch (Exception error) { Console.Error.WriteLine(error.Message); Shutdown(1); }
+            return;
+        }
         if (e.Args.Contains("--self-test"))
         {
             try
@@ -63,7 +76,7 @@ public partial class App : Application
         }
         Console.WriteLine("PASS control window layouts (manual and edge).");
         double minimum = double.PositiveInfinity;
-        const int states = 18;
+        const int states = 22;
         for (int i = 0; i < states * 2; ++i)
         {
             var window = new MainWindow(true);

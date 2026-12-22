@@ -1,4 +1,4 @@
-param([switch]$Test, [switch]$Preview, [switch]$ClipboardTest)
+param([switch]$Test, [switch]$Preview, [switch]$ClipboardTest, [switch]$VideoTest)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $env:DOTNET_CLI_HOME = Join-Path $PSScriptRoot '.dotnet'
@@ -15,13 +15,21 @@ $sdk = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Ins
 $kit = Get-ChildItem -LiteralPath "$sdk\Include" -Directory | Where-Object { Test-Path "$($_.FullName)\um\windows.h" } | Sort-Object Name -Descending | Select-Object -First 1
 $inc = $kit.FullName
 $libs = Join-Path "$sdk\Lib" $kit.Name
-$env:INCLUDE = "$($vc.FullName)\include;$inc\shared;$inc\ucrt;$inc\um;$inc\winrt"
+$env:INCLUDE = "$($vc.FullName)\include;$inc\shared;$inc\ucrt;$inc\um;$inc\winrt;$inc\cppwinrt"
 $env:LIB = "$($vc.FullName)\lib\x64;$libs\ucrt\x64;$libs\um\x64"
 $compiler = Join-Path $vc.FullName 'bin\Hostx64\x64\cl.exe'
 & $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /EHsc /O2 /MT /LD /guard:cf /Foout\ .\src\native\input.cpp .\src\native\clipboard.cpp user32.lib /link /DYNAMICBASE /NXCOMPAT /IMPLIB:out\UltaxInput.lib "/OUT:$output\UltaxInput.dll"
 if ($LASTEXITCODE) { throw 'Native build failed.' }
 & $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /EHsc /O2 /MT /LD /guard:cf /Foout\audio.obj .\src\native\audio.cpp ole32.lib uuid.lib wtsapi32.lib /link /DYNAMICBASE /NXCOMPAT /IMPLIB:out\UltaxAudio.lib "/OUT:$output\UltaxAudio.dll"
 if ($LASTEXITCODE) { throw 'Audio build failed.' }
+& $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /external:anglebrackets /external:W0 /EHsc /O2 /MT /LD /guard:cf /Foout\video.obj .\src\native\video.cpp windowsapp.lib d3d11.lib dxgi.lib user32.lib ole32.lib cfgmgr32.lib /link /DYNAMICBASE /NXCOMPAT /IMPLIB:out\UltaxVideo.lib "/OUT:$output\UltaxVideo.dll"
+if ($LASTEXITCODE) { throw 'Video build failed.' }
+if ($VideoTest) {
+    & $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /external:anglebrackets /external:W0 /EHsc /O2 /MT /Foout\capture_test.obj .\tests\capture_test.cpp windowsapp.lib d3d11.lib dxgi.lib user32.lib ole32.lib gdi32.lib /Feout\capture_test.exe
+    if ($LASTEXITCODE) { throw 'Capture test build failed.' }
+    & .\out\capture_test.exe
+    if ($LASTEXITCODE) { throw 'Capture test failed.' }
+}
 if ($Test -or $ClipboardTest) {
     & $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /EHsc /MT /Foout\ .\tests\clipboard_test.cpp .\out\clipboard.obj user32.lib /Feout\clipboard_test.exe
     if ($LASTEXITCODE) { throw 'Clipboard test build failed.' }
@@ -39,4 +47,6 @@ if ($Preview) {
     if ($LASTEXITCODE) { throw 'Rendering failed.' }
 }
 Copy-Item -LiteralPath '.\README.md', '.\LICENSE' -Destination $output -Force
-Compress-Archive -Path $output -DestinationPath '.\dist\ULTAXKVM-0.0.4-win-x64.zip' -Force
+New-Item -ItemType Directory -Path "$output\docs" -Force | Out-Null
+Copy-Item -LiteralPath '.\docs\virtual-display.md' -Destination "$output\docs" -Force
+Compress-Archive -Path $output -DestinationPath '.\dist\ULTAXKVM-0.0.5-win-x64.zip' -Force

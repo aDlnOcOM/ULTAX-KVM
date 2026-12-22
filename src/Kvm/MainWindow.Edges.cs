@@ -35,7 +35,7 @@ public partial class MainWindow
     {
         gate.Reset();
         ClosePrompt();
-        watchEdge.IsEnabled = link != null && (controller
+        watchEdge.IsEnabled = link != null && !link.Video.Busy && displayLease == null && (controller
             ? control == null && edge != Edge.Off && !paused
             : link.Current.Route != null);
     }

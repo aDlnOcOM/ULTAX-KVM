@@ -94,12 +94,18 @@ internal static partial class Pairing
     private static readonly SslApplicationProtocol AudioProtocol = new("ultax-audio/1");
     internal const int AudioPort = 24831;
 
-    // Audio has its own TCP connection and is pinned to the two identities
-    // that the operators already confirmed on the control connection.
     internal static async Task<SslStream> OpenAudio(PairedConnection pair, bool controller, AudioRoute route,
         IPAddress local, IPAddress peer, CancellationToken ct, int port = AudioPort)
     {
         if (!pair.SupportsAudio || !route.Live) throw new InvalidOperationException();
+        return await OpenMedia(pair, controller, local, peer, ct, port, AudioProtocol, route.Hello, route.Matches);
+    }
+
+    // Each media channel is pinned to the two identities already confirmed on the control connection.
+    private static async Task<SslStream> OpenMedia(PairedConnection pair, bool controller, IPAddress local,
+        IPAddress peer, CancellationToken ct, int port, SslApplicationProtocol protocol, Frame greeting,
+        Func<Frame, bool> matches)
+    {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(7));
         var token = deadline.Token;
@@ -141,28 +147,28 @@ internal static partial class Pairing
         try
         {
             socket.NoDelay = true;
-            socket.SendBufferSize = socket.ReceiveBufferSize = 16384;
+            if (protocol == AudioProtocol) socket.SendBufferSize = socket.ReceiveBufferSize = 16384;
             if (controller)
                 await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
                 {
                     TargetHost = "ULTAXKVM", ClientCertificates = new() { pair.Certificate },
-                    EnabledSslProtocols = Allowed, ApplicationProtocols = [AudioProtocol],
+                    EnabledSslProtocols = Allowed, ApplicationProtocols = [protocol],
                     AllowRenegotiation = false, AllowTlsResume = false
                 }, token);
             else
                 await stream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                 {
                     ServerCertificate = pair.Certificate, ClientCertificateRequired = true,
-                    EnabledSslProtocols = Allowed, ApplicationProtocols = [AudioProtocol],
+                    EnabledSslProtocols = Allowed, ApplicationProtocols = [protocol],
                     AllowRenegotiation = false, AllowTlsResume = false
                 }, token);
-            if (!stream.IsMutuallyAuthenticated || stream.NegotiatedApplicationProtocol != AudioProtocol)
+            if (!stream.IsMutuallyAuthenticated || stream.NegotiatedApplicationProtocol != protocol)
                 throw new AuthenticationException();
             var hello = new byte[Frame.Length];
-            route.Hello.Write(hello);
+            greeting.Write(hello);
             await stream.WriteAsync(hello, token);
             await stream.ReadExactlyAsync(hello, token);
-            if (!route.Matches(Frame.Read(hello))) throw new InvalidDataException("Audio route changed.");
+            if (!matches(Frame.Read(hello))) throw new InvalidDataException("Media route changed.");
             return stream;
         }
         catch { stream.Dispose(); throw; }

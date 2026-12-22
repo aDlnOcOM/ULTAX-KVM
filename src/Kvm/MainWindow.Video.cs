@@ -1,0 +1,400 @@
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32.SafeHandles;
+
+namespace Ultax;
+
+public partial class MainWindow
+{
+    private Display[] screens = [];
+    private Display? chosenScreen;
+    private SafeFileHandle? displayLease;
+    private int resolution = 1080;
+    private bool videoSupported, adapterPresent, videoReady;
+    private string videoNotice = "";
+    private VideoRoute currentVideo;
+    private Window? presentingBar, viewer;
+    private Image? picture;
+
+    private void VideoClick(object sender, RoutedEventArgs e)
+    {
+        if (link?.Video.Busy != true) LoadScreens();
+        Switch(View.Video);
+    }
+
+    private void LoadScreens()
+    {
+        try
+        {
+            adapterPresent = VideoDevice.UltaxHasAdapter() == 1;
+            screens = VideoDevice.List();
+            if (chosenScreen != Display.Pattern && !screens.Contains(chosenScreen)) chosenScreen = null;
+        }
+        catch (Exception e) when (e is IOException or DllNotFoundException or EntryPointNotFoundException)
+        {
+            screens = [];
+            adapterPresent = false;
+            chosenScreen = null;
+            videoNotice = "Не удалось найти экраны. Проверьте файл UltaxVideo.dll.";
+        }
+    }
+
+    private void VideoDisplaysChanged()
+    {
+        if (link?.Video.Busy == true)
+        {
+            videoNotice = "Набор экранов изменился. Выберите экран и начните показ заново.";
+            link.StopVideo(link.Video.Id);
+        }
+        chosenScreen = null;
+        if (current == View.Video) { LoadScreens(); Switch(View.Video); }
+    }
+
+    private void ToggleAdapter()
+    {
+        if (link is not { Controller: true, Active: false } || link.Video.Busy || control != null || starting) return;
+        if (displayLease != null)
+        {
+            displayLease.Dispose();
+            displayLease = null;
+            videoNotice = "Запрошено отключение виртуального экрана.";
+        }
+        else
+        {
+            var handle = VideoDevice.UltaxAttach();
+            if (handle.IsInvalid)
+            {
+                handle.Dispose();
+                videoNotice = "Драйвер недоступен или экран уже занят.";
+            }
+            else
+            {
+                displayLease = handle;
+                videoNotice = "В Windows выберите «Расширить эти экраны». Затем выберите новый экран в списке.";
+            }
+        }
+        chosenScreen = null;
+        LoadScreens();
+        RefreshEdgeTimer();
+        Switch(View.Video);
+    }
+
+    private void ConnectVideo(Link session, PairedConnection pair, IPAddress local, IPAddress peer)
+    {
+        videoSupported = pair.SupportsVideo;
+        session.EnableVideo(videoSupported);
+        session.VideoChanged += () => Dispatcher.InvokeAsync(() =>
+        {
+            if (session != link) return;
+            var next = session.Video;
+            // An immediate rejection may arrive before the dispatcher has
+            // processed the pending offer. Always restore the idle UI then.
+            if (currentVideo == next && next.Busy) return;
+            currentVideo = next;
+            CloseVideoWindows();
+            if (!next.Busy)
+            {
+                if (videoNotice.Length == 0) videoNotice = "Показ завершён или запрос отменён. Управление доступно.";
+                if (displayLease != null)
+                {
+                    displayLease.Dispose();
+                    displayLease = null;
+                    chosenScreen = null;
+                    LoadScreens();
+                }
+            }
+            if (next.Busy) videoNotice = "";
+            if (next.Accepted)
+            {
+                if (session.Controller) ShowPresenting(session, next);
+                _ = StartVideo(session, pair, local, peer, next, chosenScreen);
+            }
+            RefreshEdgeTimer();
+            UpdateVideoBadge();
+            if (current is View.Video or View.Home or View.Connection) Switch(current);
+            if (next.Busy && !controller && !next.Accepted)
+                Footer.Text = "Запрос на показ экрана. Откройте «Трансляция».";
+        });
+    }
+
+    private void BeginVideo()
+    {
+        if (link == null || starting || control != null || link.Video.Busy || chosenScreen == null) return;
+        LoadScreens();
+        if (chosenScreen is not { Available: true })
+            videoNotice = "Выберите доступный экран.";
+        else
+        {
+            var size = chosenScreen.Fit(resolution);
+            videoNotice = link.OfferVideo(size.Width, size.Height) ? "" : "Сначала верните управление на этот ПК.";
+        }
+        Switch(View.Video);
+    }
+
+    private async Task StartVideo(Link session, PairedConnection pair, IPAddress local, IPAddress peer,
+        VideoRoute route, Display? display)
+    {
+        var ct = session.VideoToken(route);
+        void Ready()
+        {
+            if (ct.IsCancellationRequested || link != session || currentVideo != route) return;
+            videoReady = true;
+            UpdateVideoBadge();
+            if (current is View.Home or View.Video) Switch(current);
+        }
+        async Task Present(BitmapSource frame)
+        {
+            await Dispatcher.InvokeAsync(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                if (session != link || currentVideo != route) throw new OperationCanceledException();
+                if (viewer == null) ShowViewer(session, route, frame);
+                else picture!.Source = frame;
+                if (!videoReady) Ready();
+            }, DispatcherPriority.Normal, ct);
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, ct);
+        }
+        try
+        {
+            await Task.Run(async () =>
+            {
+                using var stream = await Pairing.OpenVideo(pair, session.Controller, route, local, peer, ct);
+                if (session.Controller && display != null)
+                    await VideoStream.Send(stream, display, route, () => Dispatcher.InvokeAsync(Ready), ct);
+                else if (!session.Controller) await VideoStream.Receive(stream, route, Present, ct);
+                else throw new VideoFailure("Выбранный экран недоступен.");
+            }, ct);
+        }
+        catch (Exception error)
+        {
+            if (ct.IsCancellationRequested || link != session || currentVideo != route) return;
+            videoNotice = error switch
+            {
+                VideoFailure e => e.Message,
+                SocketException or OperationCanceledException => "Видеоканал не отвечает. Проверьте TCP-порт 24832 на ПК B.",
+                AuthenticationException => "Не удалось подтвердить видеосоединение.",
+                DllNotFoundException or EntryPointNotFoundException => "Проверьте файл UltaxVideo.dll.",
+                _ => "Видеоканал закрыт. Запустите показ повторно."
+            };
+            session.StopVideo(route.Id);
+        }
+    }
+
+    private void ShowViewer(Link session, VideoRoute route, BitmapSource first)
+    {
+        picture = new Image { Stretch = Stretch.Uniform, Source = first };
+        AutomationProperties.SetName(picture, "Экран от " + peerName);
+        var window = new Window
+        {
+            Title = $"ULTAX KVM   ·   {peerName}   ·   F11 — полный экран   ·   Esc — остановить показ",
+            Width = Math.Min(1120, SystemParameters.WorkArea.Width),
+            Height = Math.Min(700, SystemParameters.WorkArea.Height),
+            WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            Background = Brushes.Black, Content = picture
+        };
+        window.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key == Key.Escape) { session.StopVideo(route.Id); args.Handled = true; }
+            if (args.Key != Key.F11 || args.IsRepeat) return;
+            args.Handled = true;
+            bool enter = window.WindowStyle != WindowStyle.None;
+            window.WindowState = WindowState.Normal;
+            window.WindowStyle = enter ? WindowStyle.None : WindowStyle.SingleBorderWindow;
+            window.ResizeMode = enter ? ResizeMode.NoResize : ResizeMode.CanResize;
+            if (enter) window.WindowState = WindowState.Maximized;
+        };
+        window.Closed += (_,_) =>
+        {
+            if (viewer != window) return;
+            viewer = null;
+            session.StopVideo(route.Id);
+        };
+        viewer = window;
+        window.Show();
+    }
+
+    private void ShowPresenting(Link session, VideoRoute route)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new(14,6,0,6) };
+        row.Children.Add(new TextBlock { Text = $"{chosenScreen?.Label}  →  {peerName}", MaxWidth = 360,
+            TextTrimming = TextTrimming.CharacterEllipsis, Margin = new(0,0,14,0), Foreground = Paint.B("#F2C681") });
+        AddButton(row, "Остановить показ", () => session.StopVideo(route.Id));
+        var panel = new Window { Title = "ULTAX KVM · Трансляция", Content = row, ShowInTaskbar = false,
+            WindowStyle = WindowStyle.None, Background = Paint.B("#191C21"), FontFamily = FontFamily,
+            ResizeMode = ResizeMode.NoResize, Topmost = true, ShowActivated = false,
+            SizeToContent = SizeToContent.WidthAndHeight };
+        panel.Loaded += (_,_) =>
+        {
+            panel.Left = SystemParameters.WorkArea.Right - panel.ActualWidth - 8;
+            panel.Top = SystemParameters.WorkArea.Bottom - panel.ActualHeight - 8;
+        };
+        panel.Closed += (_,_) =>
+        {
+            if (presentingBar != panel) return;
+            presentingBar = null;
+            session.StopVideo(route.Id);
+        };
+        presentingBar = panel;
+        panel.Show();
+    }
+
+    private void CloseVideoWindows()
+    {
+        var old = viewer;
+        viewer = null;
+        picture = null;
+        old?.Close();
+        old = presentingBar;
+        presentingBar = null;
+        old?.Close();
+        videoReady = false;
+    }
+
+    private void ClearVideo()
+    {
+        CloseVideoWindows();
+        displayLease?.Dispose();
+        displayLease = null;
+        chosenScreen = null;
+        videoSupported = false;
+        currentVideo = default;
+        videoNotice = "";
+    }
+
+    private void StopVideo()
+    {
+        if (link != null) link.StopVideo(link.Video.Id);
+    }
+
+    private void UpdateVideoBadge()
+    {
+        var state = link?.Video ?? default;
+        VideoBadge.Visibility = state.Busy ? Visibility.Visible : Visibility.Collapsed;
+        VideoBadge.Content = !state.Accepted ? (controller ? "Показ · ожидание" : "Принять показ?") :
+            !videoReady ? "Видео · запуск" : controller ? "Экран →" : "Экран ←";
+        AutomationProperties.SetName(VideoBadge, "Трансляция. " + VideoBadge.Content);
+    }
+
+    private void RenderVideo()
+    {
+        var route = link?.Video ?? default;
+        if (route.Busy)
+        {
+            string title = !route.Accepted ? controller ? "Ожидание второго ПК" : "Запрос от " + peerName :
+                !videoReady ? "Подключение видео…" : controller ? "Показ на " + peerName : "Экран от " + peerName;
+            var state = Section(title, !route.Accepted ? controller
+                ? "На втором ПК откройте «Трансляция» и нажмите «Принять показ». Запрос действует 90 секунд."
+                : "Изображение откроется в отдельном окне. Ваш экран останется доступен только на этом ПК."
+                : $"Управление через KVM приостановлено. Чтобы завершить показ, нажмите {Shortcut} на любом ПК.");
+            var line = Text($"{(controller ? chosenScreen?.Label + "    ·    " : "")}{route.Width} × {route.Height}    ·    до 15 кадров/с");
+            line.Foreground = Paint.B("#F2C681");
+            line.Margin = new(0,15,0,0);
+            state.Children.Add(line);
+            var buttons = Row(state);
+            if (!controller && !route.Accepted) AddButton(buttons, "Принять показ", () => link?.AcceptVideo(route), true);
+            AddButton(buttons, route.Accepted ? "Остановить показ" : controller ? "Отменить запрос" : "Отклонить",
+                () => link?.StopVideo(route.Id), route.Accepted);
+            Section("Просмотр на втором ПК", "F11 включает и выключает полный экран. Esc в окне просмотра завершает показ. Звук и буфер обмена работают независимо.");
+            return;
+        }
+
+        if (link != null && (!controller || !videoSupported))
+        {
+            Section(videoSupported ? "Приём изображения" : "Требуется обновление",
+                !videoSupported ? "Для трансляции нужна версия 0.0.5 на обоих ПК." :
+                videoNotice.Length > 0 ? videoNotice : "На управляющем ПК выберите источник и нажмите «Начать показ». Здесь появится запрос.");
+            return;
+        }
+
+        var source = Section("Источник изображения", videoNotice.Length > 0 ? videoNotice :
+            "Выберите один экран. Второй ПК увидит всё на этом экране, включая уведомления.");
+        var choices = new WrapPanel { Margin = new(0,14,0,0) };
+        source.Children.Add(choices);
+        foreach (var screen in screens.Append(Display.Pattern)) AddDisplayChoice(choices, screen);
+        var options = Row(source);
+        foreach (int limit in new[] { 720, 1080 })
+        {
+            var button = AddButton(options, limit + "p", () => { resolution = limit; Switch(View.Video); }, resolution == limit);
+            AutomationProperties.SetName(button, $"До {limit}p" + (resolution == limit ? ", выбрано" : ""));
+        }
+        AddButton(options, "Обновить", () => { videoNotice = ""; LoadScreens(); Switch(View.Video); });
+        if (link == null) AddButton(options, "Подключить ПК", () => Switch(View.Connection), true);
+        else AddButton(options, "Начать показ", BeginVideo, true).IsEnabled = chosenScreen?.Available == true;
+
+        var virtualScreen = screens.FirstOrDefault(s => s.Ultax);
+        var extension = Section("Виртуальный экран", displayLease != null ?
+            "После показа виртуальный экран отключится. Перед остановкой переместите нужные окна на основной экран." :
+            virtualScreen != null ? "Windows обнаружила экран ULTAX. Выберите его в списке источников." :
+            adapterPresent ? "Добавьте экран. В параметрах Windows включите расширение рабочего стола и выберите новый экран выше."
+            : "Драйвер ULTAX не обнаружен. Для расширения рабочего стола нужен активный дополнительный монитор.");
+        if ((adapterPresent && virtualScreen == null) || displayLease != null)
+            AddButton(Row(extension), displayLease == null ? "Добавить экран" : "Отключить экран", ToggleAdapter)
+                .IsEnabled = link != null;
+        var note = Text($"Активных экранов в Windows — {screens.Length}. " +
+            (virtualScreen != null ? $"Монитор ULTAX — {virtualScreen.Width} × {virtualScreen.Height}." :
+            "Тестовый сигнал не захватывает рабочий стол."));
+        note.Margin = new(0,12,0,0);
+        extension.Children.Add(note);
+    }
+
+    private void AddDisplayChoice(Panel parent, Display display)
+    {
+        bool selected = chosenScreen == display;
+        var stack = new StackPanel();
+        var title = Text(display.Label, "Title");
+        title.FontSize = 14;
+        stack.Children.Add(title);
+        var detail = Text(!display.Available ? "Захват недоступен" :
+            display.Test ? "Без захвата экрана" : $"{display.Width} × {display.Height}");
+        detail.Margin = new(0,5,0,0);
+        stack.Children.Add(detail);
+        var button = new Button { Content = stack, Width = 191, MinHeight = 80, Padding = new(12,8,12,8),
+            HorizontalContentAlignment = HorizontalAlignment.Left, Margin = new(0,0,10,5),
+            ToolTip = display.Title.Length > 0 ? display.Title : display.Name, IsEnabled = display.Available };
+        if (selected)
+        {
+            button.BorderBrush = title.Foreground = Paint.B("#F2C681");
+            button.Background = Paint.B("#30291F");
+        }
+        AutomationProperties.SetName(button, title.Text + ", " + detail.Text + (selected ? ", выбрано" : ""));
+        button.Click += (_,_) =>
+        {
+            chosenScreen = display;
+            videoNotice = display.Test ? "Цветовые полосы и движущаяся метка. Захват экрана отключён." : "";
+            Switch(View.Video);
+        };
+        parent.Children.Add(button);
+    }
+
+    private void PreviewVideo(int page)
+    {
+        controller = page != 19;
+        peerName = controller ? "LAPTOP-B" : "DESKTOP-A";
+        protocol = "TLS 1.3";
+        link = new Link(controller, new DesktopInput());
+        link.EnableVideo(true);
+        videoSupported = true;
+        screens = [new(1, 2560, 1440, 1, "DISPLAY1", "Основной монитор", "1"),
+            new(2, 1920, 1080, 10, "DISPLAY2", "ULTAX Virtual Display", "2")];
+        chosenScreen = screens[1];
+        adapterPresent = true;
+        if (page == 19) link.Receive(new(Op.VideoOffer, 1, 1920, 1080));
+        if (page >= 20) link.OfferVideo(1920, 1080);
+        if (page == 21)
+        {
+            link.Receive(new(Op.VideoAccept, 1, 1920, 1080));
+            videoReady = true;
+        }
+        currentVideo = link.Video;
+        Switch(View.Video);
+    }
+}

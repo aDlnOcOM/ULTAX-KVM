@@ -23,7 +23,7 @@
           <StackPanel Orientation="Horizontal" Margin="21,0,0,0">
             <Image Width="25" Source="{StaticResource Logo}"/>
             <TextBlock Margin="10,0,0,0" FontWeight="Bold" FontSize="16">ULTAX <Run Foreground="#BCC2CC" FontWeight="Medium">KVM</Run></TextBlock>
-            <TextBlock Margin="12,1,0,0" FontSize="12" Foreground="{StaticResource Muted}">v0.0.4</TextBlock>
+            <TextBlock Margin="12,1,0,0" FontSize="12" Foreground="{StaticResource Muted}">v0.0.5</TextBlock>
           </StackPanel>
         </DockPanel>
       </Border>
@@ -80,6 +80,12 @@
                 <StackPanel Orientation="Horizontal">
                   <Path Style="{StaticResource Icon}" Data="M1,7 H5 L10,3 V17 L5,13 H1 Z M13,7 Q16,10 13,13 M16,4 Q22,10 16,16"/>
                   <TextBlock Margin="13,0,0,0">Звук</TextBlock>
+                </StackPanel>
+              </Button>
+              <Button x:Name="VideoNav" Style="{StaticResource Navigation}" Click="VideoClick" AutomationProperties.Name="Трансляция">
+                <StackPanel Orientation="Horizontal">
+                  <Path Style="{StaticResource Icon}" Data="M1,9 V3 H19 V16 H12 M1,12 A6,6 0 0 1 7,18 M1,15 A3,3 0 0 1 4,18 M1,18 H1.5 M1,9 A9,9 0 0 1 10,18"/>
+                  <TextBlock Margin="13,0,0,0">Трансляция</TextBlock>
                 </StackPanel>
               </Button>
             </StackPanel>
@@ -191,6 +197,7 @@
           </StackPanel>
           <Button x:Name="ShareBadge" DockPanel.Dock="Right" Click="ClipboardClick" Style="{StaticResource Quiet}" Foreground="{StaticResource Good}" FontSize="12" Margin="8,3,12,3" Padding="8,2" Visibility="Collapsed"/>
           <Button x:Name="AudioBadge" DockPanel.Dock="Right" Click="AudioClick" Style="{StaticResource Quiet}" Foreground="{StaticResource Gold}" FontSize="12" Margin="8,3,12,3" Padding="8,2" Visibility="Collapsed"/>
+          <Button x:Name="VideoBadge" DockPanel.Dock="Right" Click="VideoClick" Style="{StaticResource Quiet}" Foreground="{StaticResource Gold}" FontSize="12" Margin="8,3,12,3" Padding="8,2" Visibility="Collapsed"/>
           <TextBlock FontSize="12" x:Name="Footer" Foreground="#BEC7D3" AutomationProperties.LiveSetting="Polite"/>
         </DockPanel>
       </Border>

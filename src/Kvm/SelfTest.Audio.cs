@@ -143,6 +143,18 @@ internal static partial class SelfTest
             short[] output = new short[480];
             rx.Fill(output);
             Verify(output[^1] == -8000, sendFromA ? "synthetic audio A to B" : "synthetic audio B to A");
+            if (sendFromA)
+            {
+                var video = CheckVideoNetwork(a, b, left, right, ct);
+                while (!video.IsCompleted)
+                {
+                    tx.Enqueue(signal, AudioStream.Now);
+                    await Task.Delay(10, ct);
+                }
+                await video;
+                Verify(!sendToken.IsCancellationRequested && !receiveToken.IsCancellationRequested &&
+                    !write.IsCompleted && !read.IsCompleted, "video start and stop preserve both audio workers");
+            }
             a.Request();
             await Until(() => a.Active, ct);
             a.Return();

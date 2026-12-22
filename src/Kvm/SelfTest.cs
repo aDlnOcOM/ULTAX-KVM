@@ -116,9 +116,10 @@ internal static partial class SelfTest
         Verify(!source.Active && !sink.Down, "100 TLS edge round trips on four sides, simulated input");
     }
 
-    private static async Task Session(bool approve, bool silent = false)
+    private static async Task Session(bool approve, int version = 5)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        bool silent = version == 3;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var ct = deadline.Token;
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -129,7 +130,7 @@ internal static partial class SelfTest
         var leftId = Guid.NewGuid();
         var rightId = Guid.NewGuid();
         var left = Pairing.Authenticate(a, true, leftId, code => { first = code; return Task.FromResult(true); }, ct);
-        var right = Pairing.Authenticate(b, false, rightId, code => { second = code; return Task.FromResult(approve); }, ct, legacyOnly: silent);
+        var right = Pairing.Authenticate(b, false, rightId, code => { second = code; return Task.FromResult(approve); }, ct, version);
         try { await Task.WhenAll(left, right); }
         catch (PairingRejected) when (!approve)
         {
@@ -141,6 +142,9 @@ internal static partial class SelfTest
         using var rightPair = right.Result;
         Verify(leftPair.SupportsAudio == !silent && rightPair.SupportsAudio == !silent,
             silent ? "0.0.3 protocol fallback without audio" : "audio-capable pairing");
+        Verify(leftPair.SupportsVideo == (version == 5) && rightPair.SupportsVideo == (version == 5),
+            $"protocol 0.0.{version} negotiated video capability");
+        if (version == 4) return;
         Verify(left.Result.Device == rightId && right.Result.Device == leftId, "paired device IDs");
         using var outgoing = left.Result.Stream;
         using var incoming = right.Result.Stream;
@@ -196,6 +200,7 @@ internal static partial class SelfTest
     {
         CheckProfiles();
         CheckAudio();
+        await CheckVideo();
         CheckClipboardConflicts();
         CheckEdges();
         Verify(DesktopInput.UltaxValidate(Op.Key, 30, 1) == 1 &&
@@ -222,6 +227,7 @@ internal static partial class SelfTest
         Verify(rejected && sink.Count == 0, "receiver rejects input without a grant");
         await Session(true);
         await Session(false);
-        await Session(true, silent: true);
+        await Session(true, 3);
+        await Session(true, 4);
     }
 }
