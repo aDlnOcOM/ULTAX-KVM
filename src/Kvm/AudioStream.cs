@@ -6,7 +6,12 @@ using System.Threading.Channels;
 
 namespace Ultax;
 
-internal sealed record SoundDevice(string Id, string Name, bool Default);
+internal sealed record SoundDevice(string Id, string Name, bool Default)
+{
+    // Missing pinned outputs must not silently switch to another device.
+    internal static SoundDevice? Resolve(IEnumerable<SoundDevice> outputs, string? pinned) =>
+        outputs.FirstOrDefault(item => pinned == null ? item.Default : item.Id == pinned);
+}
 
 internal static class Wasapi
 {
@@ -29,14 +34,51 @@ internal static class Wasapi
             throw new AudioFailure(-1);
         return items.OrderByDescending(x => x.Default).ThenBy(x => x.Name).ToArray();
     }
+
+    internal const int ToneFrames = 14400; // 300 ms, followed by silence.
+    internal static void Tone(Span<short> samples, int firstFrame)
+    {
+        for (int i = 0; i < samples.Length; i += 2)
+        {
+            int frame = firstFrame + i / 2;
+            double fade = Math.Clamp(Math.Min(frame, ToneFrames - frame) / 720.0, 0, 1);
+            samples[i] = samples[i + 1] = (short)(2600 * fade * Math.Sin(2 * Math.PI * frame / 80));
+        }
+    }
+
+    internal static void PlayTone(string? pinned)
+    {
+        var endpoint = SoundDevice.Resolve(List(), pinned) ?? throw new AudioFailure(-1);
+        int status = UltaxAudioOpen(endpoint.Id, 0, out var port);
+        if (status < 0) throw new AudioFailure(status);
+        try
+        {
+            short[] samples = new short[1920];
+            long deadline = Environment.TickCount64 + 2000;
+            for (int frame = 0; frame < ToneFrames + 1920;)
+            {
+                int frames = UltaxAudioSpace(port);
+                if (frames is < 0 or > 960 || Environment.TickCount64 >= deadline) throw new AudioFailure(-1);
+                if (frames == 0) continue;
+                Tone(samples.AsSpan(0, 2 * frames), frame);
+                if (UltaxAudioWrite(port, samples, frames) < 0) throw new AudioFailure(-1);
+                frame += frames;
+            }
+        }
+        finally { UltaxAudioClose(port); }
+    }
 }
 
 internal sealed class AudioFailure(int status) : Exception(status switch
 {
+    -4 => "Нет текущего выхода Windows. Выберите выход в параметрах звука и включите передачу снова.",
     -3 => "Для передачи нужен один локальный сеанс Windows.",
     -2 => "Windows не поддерживает формат выбранного устройства.",
     _ => "Устройство недоступно. Обновите список и выберите выход."
-});
+})
+{
+    internal int Status => status;
+}
 
 // Stereo PCM16 at 48 kHz. Startup at 20 ms, cap at 60 ms. A small change
 // to the consumption rate keeps independent endpoint clocks from drifting apart.
@@ -132,12 +174,13 @@ internal sealed class AudioStream
     internal volatile int Volume = 70;
     internal volatile bool Muted;
     internal volatile bool Started;
+    internal volatile SoundDevice? ActiveOutput;
+    private volatile SoundDevice? requested;
     internal int Drops => Volatile.Read(ref dropped) + player.Missed;
     internal int BufferMs => player.Buffered / 48;
     internal void Fill(Span<short> output)
     {
         player.Render(output, Muted ? 0 : Volume);
-        Meter(output);
     }
     internal int Peak => Now - Volatile.Read(ref peakAt) < 180 ? Volatile.Read(ref peak) : 0;
     internal static long Now => (long)Stopwatch.GetElapsedTime(0).TotalMilliseconds;
@@ -219,7 +262,9 @@ internal sealed class AudioStream
         lateSince = null;
         lateMinimum = long.MaxValue;
         if (data.Length == 0) return;
-        player.Push(MemoryMarshal.Cast<byte, short>(data));
+        var input = MemoryMarshal.Cast<byte, short>(data);
+        Meter(input); // Incoming stream, before local volume and mute.
+        player.Push(input);
     }
 
     internal async Task Receive(Stream stream, CancellationToken ct)
@@ -239,17 +284,46 @@ internal sealed class AudioStream
 
     private static int Check(int status) => status < 0 ? throw new AudioFailure(status) : status;
 
-    private void Pump(string device, bool send, CancellationToken ct)
+    private static SoundDevice DefaultOutput() =>
+        SoundDevice.Resolve(Wasapi.List(), null) ?? throw new AudioFailure(-4);
+
+    private async Task WatchOutput(CancellationToken ct)
+    {
+        // Run device enumeration outside the real-time capture/render loop.
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(700));
+        while (await timer.WaitForNextTickAsync(ct)) requested = DefaultOutput();
+    }
+
+    private void Pump(bool follow, bool send, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            var selected = requested ?? throw new AudioFailure(-4);
+            try { PumpEndpoint(selected, send, ct); }
+            catch (AudioFailure failure) when (follow && failure.Status == -1)
+            {
+                // A USB output can vanish just before Windows changes its default.
+                long deadline = Now + 1200;
+                while (requested?.Id == selected.Id && Now < deadline)
+                    if (ct.WaitHandle.WaitOne(40)) return;
+                if (requested?.Id == selected.Id) throw;
+            }
+            player.Reset();
+        }
+    }
+
+    private void PumpEndpoint(SoundDevice device, bool send, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        Check(Wasapi.UltaxAudioOpen(device, send ? 1 : 0, out nint port));
+        Check(Wasapi.UltaxAudioOpen(device.Id, send ? 1 : 0, out nint port));
         try
         {
             var data = new short[16384];
             int pending = 0;
             long last = Now;
+            ActiveOutput = device;
             Started = true;
-            while (!ct.IsCancellationRequested)
+            while (!ct.IsCancellationRequested && requested?.Id == device.Id)
             {
                 if (!send)
                 {
@@ -292,6 +366,7 @@ internal sealed class AudioStream
         finally
         {
             Started = false;
+            ActiveOutput = null;
             Wasapi.UltaxAudioClose(port);
             Array.Clear(partialBlock);
         }
@@ -299,19 +374,21 @@ internal sealed class AudioStream
 
     private readonly short[] partialBlock = new short[Playout.Packet * 2];
 
-    internal async Task Run(Stream stream, string device, bool send, CancellationToken token)
+    internal async Task Run(Stream stream, SoundDevice device, bool follow, bool send, CancellationToken token)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         var ct = stop.Token;
+        requested = follow ? DefaultOutput() : device;
+        var monitor = follow ? WatchOutput(ct) : Task.Delay(Timeout.Infinite, ct);
         var io = send ? Send(stream, ct) : Receive(stream, ct);
-        var pump = Task.Factory.StartNew(() => Pump(device, send, ct), ct,
+        var pump = Task.Factory.StartNew(() => Pump(follow, send, ct), ct,
             TaskCreationOptions.LongRunning, TaskScheduler.Default);
-        try { await await Task.WhenAny(io, pump); }
+        try { await await Task.WhenAny(io, pump, monitor); }
         finally
         {
             stop.Cancel();
             stream.Dispose();
-            try { await Task.WhenAll(io, pump); }
+            try { await Task.WhenAll(io, pump, monitor); }
             catch (Exception) when (ct.IsCancellationRequested) { }
         }
     }

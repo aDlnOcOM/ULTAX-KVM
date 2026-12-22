@@ -10,6 +10,29 @@ internal static partial class SelfTest
 {
     private static void CheckAudio()
     {
+        var speakers = new SoundDevice("a", "Speakers", true);
+        var headset = new SoundDevice("b", "Headset", false);
+        SoundDevice[] after = [speakers with { Default = false }, headset with { Default = true }];
+        Verify(SoundDevice.Resolve([headset, speakers], null) == speakers && SoundDevice.Resolve(after, null)?.Id == "b",
+            "follow the actual Windows default even if enumeration order changes");
+        Verify(SoundDevice.Resolve(after, "a")?.Id == "a" && SoundDevice.Resolve([headset], "a") == null &&
+            SoundDevice.Resolve([headset], null) == null, "unplugged or unassigned output never selects an arbitrary device");
+        short[] tone = new short[(Wasapi.ToneFrames + 480) * 2];
+        Wasapi.Tone(tone, 0);
+        Verify(tone.Max() == 2600 && tone.Min() == -2600 && tone[0] == 0 &&
+            tone.Skip(2 * Wasapi.ToneFrames).All(s => s == 0) &&
+            Enumerable.Range(0, Wasapi.ToneFrames).All(i => tone[2 * i] == tone[2 * i + 1]),
+            "300 ms stereo output check fades into silence without playing on the test host");
+        var muted = new AudioStream { Muted = true };
+        var meterHeader = new byte[16];
+        for (int i = 1; i <= 5; ++i)
+        {
+            BinaryPrimitives.WriteInt32BigEndian(meterHeader, i);
+            muted.Accept(meterHeader, Enumerable.Repeat((byte)64, 960).ToArray(), AudioStream.Now);
+        }
+        short[] silent = new short[480];
+        muted.Fill(silent);
+        Verify(muted.Peak == 50 && silent.All(s => s == 0), "incoming level is independent of local mute and volume");
         Verify(Wasapi.UltaxAudioCheck() == 1, "native mono float 44.1 kHz, stereo PCM24 and silence to stereo PCM16");
         Verify(Wasapi.UltaxAudioOpen("", 1, out _) < 0, "no implicit capture endpoint");
         short[] empty = new short[480];

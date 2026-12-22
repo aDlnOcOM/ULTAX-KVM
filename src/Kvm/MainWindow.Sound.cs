@@ -34,6 +34,8 @@ public partial class MainWindow
     private bool soundCapable, muted, loadingDevices, pickingDevice, demoSound;
     private SoundDevice[] devices = [];
     private SoundDevice? device;
+    private string? pinnedOutput;
+    private bool testingOutput;
     private string audioNotice = "", deviceNotice = "";
     private Window? transmitting;
     private AudioStream? sound;
@@ -65,7 +67,7 @@ public partial class MainWindow
                 sound = audio;
                 if (next.Local == AudioMode.Send) ShowTransmitting(true);
                 soundTimer.Start();
-                _ = StartAudio(session, pair, local, peer, next, device.Id, audio);
+                _ = StartAudio(session, pair, local, peer, next, device, pinnedOutput == null, audio);
             }
             UpdateAudioBadge();
             if (current == View.Sound) Switch(View.Sound);
@@ -73,7 +75,7 @@ public partial class MainWindow
     }
 
     private async Task StartAudio(Link session, PairedConnection pair, IPAddress local, IPAddress peer,
-        AudioRoute route, string endpoint, AudioStream audio)
+        AudioRoute route, SoundDevice endpoint, bool follow, AudioStream audio)
     {
         var ct = session.AudioToken(route);
         try
@@ -81,7 +83,7 @@ public partial class MainWindow
             await Task.Run(async () =>
             {
                 using var stream = await Pairing.OpenAudio(pair, session.Controller, route, local, peer, ct);
-                await audio.Run(stream, endpoint, route.Local == AudioMode.Send, ct);
+                await audio.Run(stream, endpoint, follow, route.Local == AudioMode.Send, ct);
             }, ct);
         }
         catch (Exception error)
@@ -163,12 +165,17 @@ public partial class MainWindow
 
     private void UpdateSoundMeter()
     {
+        if (sound?.ActiveOutput is { } active && active != device)
+        {
+            device = active;
+            if (current == View.Sound) { Switch(View.Sound); return; }
+        }
         if (soundMeter == null || soundStats == null) return;
         var value = demoSound ? 61 : sound?.Peak ?? 0;
         soundMeter.Level = value;
         soundMeter.InvalidateVisual();
         string status = sound is { Started: true } || demoSound
-            ? currentRoute.Local == AudioMode.Send ? "Передача" : "Приём"
+            ? currentRoute.Local == AudioMode.Send ? "Системный звук" : "Приём до регулировки громкости"
             : "Подключение…";
         string buffer = currentRoute.Local == AudioMode.Listen ? $"   ·   Буфер {sound?.BufferMs ?? 20} мс" : "";
         soundStats.Text = $"{status}   ·   Пик {value} %{buffer}   ·   Пропуски {sound?.Drops ?? 0}";
@@ -191,8 +198,10 @@ public partial class MainWindow
             var result = await Task.Run(Wasapi.List);
             if (exiting) return;
             devices = result;
-            device = devices.FirstOrDefault(d => device?.Id == d.Id) ?? devices.FirstOrDefault();
-            deviceNotice = devices.Length == 0 ? "Нет активных выходов Windows. Подключите наушники или колонки." : "";
+            device = SoundDevice.Resolve(devices, pinnedOutput);
+            deviceNotice = devices.Length == 0 ? "Нет активных выходов Windows. Подключите наушники или колонки." :
+                device != null ? "" : pinnedOutput == null ? "У Windows нет выхода по умолчанию. Выберите устройство." :
+                "Закреплённый выход отключён. Подключите его или выберите другой.";
         }
         catch (Exception e) when (e is AudioFailure or DllNotFoundException or EntryPointNotFoundException)
         {
@@ -230,9 +239,9 @@ public partial class MainWindow
     {
         var state = link?.Audio ?? default;
         bool busy = state.Local != AudioMode.Off;
-        bool canStart = soundCapable && device != null && !loadingDevices;
+        bool canStart = soundCapable && device != null && !loadingDevices && !testingOutput;
         var title = state.Live ? (state.Local == AudioMode.Send ? "Этот ПК   →   " + peerName : peerName + "   →   Этот ПК")
-            : state.Waiting ? "Ожидание второго ПК" : "Направление звука";
+            : state.Waiting ? "Ожидание второго ПК" : "Системный звук";
         var route = Section(title, AudioDescription(state));
         if (state.Live)
         {
@@ -255,7 +264,8 @@ public partial class MainWindow
         if (busy)
         {
             var activeOutput = Section("Выход на этом ПК  ·  " + device?.Name,
-                "Для смены устройства остановите обмен звуком. Автоматическое переключение отключено.");
+                pinnedOutput == null ? "При смене выхода Windows звук переключится автоматически." :
+                "Выход закреплён. При его отключении передача остановится.");
             var format = Text("PCM    ·    48 кГц    ·    16 бит    ·    Стерео");
             format.Foreground = Paint.B("#F2C681");
             format.Margin = new(0,8,0,0);
@@ -264,10 +274,32 @@ public partial class MainWindow
         else RenderDevicePicker();
         if (state.Local == AudioMode.Send)
         {
-            Section("Управление громкостью", "Уровень входящего звука регулируется на втором ПК. Микрофон не передаётся.");
+            Section("Если слышен микрофон", "Проверьте «Прослушивать с данного устройства» в свойствах микрофона и настройки виртуального микшера. В передачу входит всё, что воспроизводит выбранный выход.");
             return;
         }
         RenderMixer();
+    }
+
+    private async Task TestOutput()
+    {
+        if (testingOutput || device == null || currentRoute.Local != AudioMode.Off) return;
+        testingOutput = true;
+        string? pinned = pinnedOutput;
+        Switch(View.Sound);
+        try
+        {
+            await Task.Run(() => Wasapi.PlayTone(pinned));
+            deviceNotice = "Сигнал воспроизведён на этом ПК.";
+        }
+        catch (Exception error) when (error is AudioFailure or DllNotFoundException or EntryPointNotFoundException)
+        {
+            deviceNotice = "Не удалось воспроизвести сигнал. Обновите список выходов.";
+        }
+        finally
+        {
+            testingOutput = false;
+            if (!exiting && current == View.Sound) Switch(View.Sound);
+        }
     }
 
     private void RenderDevicePicker()
@@ -275,7 +307,8 @@ public partial class MainWindow
         var output = Section("Выход на этом ПК", deviceNotice.Length > 0 ? deviceNotice :
             "Выберите выход с местным звуком или наушники для прослушивания двух ПК.");
         var row = Row(output);
-        string name = loadingDevices ? "Поиск устройств…" : device?.Name ?? "Нет устройств";
+        string name = loadingDevices ? "Поиск устройств…" : device == null ? "Выбрать выход" :
+            pinnedOutput == null ? "Windows  ·  " + device.Name : device.Name;
         var select = AddButton(row, name, () => { pickingDevice = !pickingDevice; Switch(View.Sound); });
         select.Width = 410;
         row.SizeChanged += (_, e) => select.MaxWidth = Math.Max(120, e.NewSize.Width - 12);
@@ -284,18 +317,30 @@ public partial class MainWindow
         var arrow = new TextBlock { Text = pickingDevice ? "⌃" : "⌄", Margin = new(12,0,0,0) };
         DockPanel.SetDock(arrow, Dock.Right);
         dock.Children.Add(arrow);
-        dock.Children.Add(new TextBlock { Text = name });
+        dock.Children.Add(new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis });
         select.Content = dock;
         select.ToolTip = name;
         AutomationProperties.SetName(select, "Выход. " + name);
-        select.IsEnabled = !loadingDevices && devices.Length > 0;
-        AddButton(row, "Обновить", () => _ = LoadDevices()).IsEnabled = !loadingDevices;
+        select.IsEnabled = !loadingDevices && !testingOutput && devices.Length > 0;
+        AddButton(row, "Обновить", () => _ = LoadDevices()).IsEnabled = !loadingDevices && !testingOutput;
+        AddButton(row, testingOutput ? "Проверка…" : "Проверить звук", () => _ = TestOutput()).IsEnabled =
+            !loadingDevices && !testingOutput && !pickingDevice && device != null;
         if (pickingDevice)
         {
+            void SelectOutput(string? pinned)
+            {
+                pinnedOutput = pinned;
+                device = SoundDevice.Resolve(devices, pinned);
+                pickingDevice = false;
+                deviceNotice = "";
+                Switch(View.Sound);
+            }
+            AddButton(output, "Текущий выход Windows", () => SelectOutput(null), pinnedOutput == null)
+                .IsEnabled = devices.Any(item => item.Default);
             foreach (var candidate in devices)
             {
                 var item = AddButton(output, candidate.Name + (candidate.Default ? "   ·   По умолчанию" : ""),
-                    () => { device = candidate; pickingDevice = false; Switch(View.Sound); }, candidate.Id == device?.Id);
+                    () => SelectOutput(candidate.Id), candidate.Id == pinnedOutput);
                 item.Margin = new(0,6,0,0);
                 item.HorizontalContentAlignment = HorizontalAlignment.Left;
                 item.ToolTip = candidate.Name;
