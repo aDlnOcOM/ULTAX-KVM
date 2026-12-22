@@ -1,4 +1,4 @@
-param([switch]$Test, [switch]$Preview, [switch]$ClipboardTest, [switch]$VideoTest, [switch]$Restore)
+param([switch]$Test, [switch]$Preview, [switch]$ClipboardTest, [switch]$VideoTest, [switch]$CodecProbe, [switch]$Restore)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $env:DOTNET_CLI_HOME = Join-Path $PSScriptRoot '.dotnet'
@@ -32,6 +32,13 @@ if ($LASTEXITCODE) { throw 'Audio build failed.' }
 if ($LASTEXITCODE) { throw 'Video build failed.' }
 & $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /external:anglebrackets /external:W0 /EHsc /O2 /MT /LD /guard:cf /Foout\h264.obj .\src\native\h264.cpp ole32.lib oleaut32.lib mfplat.lib mfuuid.lib wmcodecdspuuid.lib strmiids.lib /link /DYNAMICBASE /NXCOMPAT /IMPLIB:out\UltaxCodec.lib "/OUT:$output\UltaxCodec.dll"
 if ($LASTEXITCODE) { throw 'Codec build failed.' }
+if ($CodecProbe) {
+    & $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /external:anglebrackets /external:W0 /EHsc /O2 /MT /Foout\codec_probe.obj .\tests\codec_probe.cpp ole32.lib oleaut32.lib mfplat.lib mfuuid.lib wmcodecdspuuid.lib strmiids.lib /Feout\codec_probe.exe
+    if ($LASTEXITCODE) { throw '4K codec probe build failed.' }
+    & .\out\codec_probe.exe
+    if ($LASTEXITCODE -eq 77) { Write-Warning 'No local H.264 codec passed the 4K probe.' }
+    elseif ($LASTEXITCODE) { throw "4K codec probe failed ($LASTEXITCODE)." }
+}
 if ($Test -or $VideoTest) {
     & $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /EHsc /O2 /MT /Foout\color_test.obj .\tests\color_test.cpp /Feout\color_test.exe
     if ($LASTEXITCODE) { throw 'Color test build failed.' }
@@ -63,6 +70,7 @@ if ($Preview) {
 Copy-Item -LiteralPath '.\README.md', '.\LICENSE' -Destination $output -Force
 New-Item -ItemType Directory -Path "$output\docs" -Force | Out-Null
 Copy-Item -LiteralPath '.\docs\virtual-display.md' -Destination "$output\docs" -Force
+Copy-Item -LiteralPath '.\docs\0.1.3-dev.1.md' -Destination "$output\docs" -Force
 $runtime = (Get-Content -LiteralPath "$output\ULTAXKVM.runtimeconfig.json" -Raw | ConvertFrom-Json).runtimeOptions
 $core = ($runtime.includedFrameworks | Where-Object name -eq 'Microsoft.NETCore.App').version
 $desktop = ($runtime.includedFrameworks | Where-Object name -eq 'Microsoft.WindowsDesktop.App').version
@@ -79,7 +87,7 @@ foreach ($file in 'ULTAXKVM.exe', 'ULTAXKVM.dll', 'hostfxr.dll', 'hostpolicy.dll
 }
 $expected = $published + @(
     'UltaxInput.dll', 'UltaxAudio.dll', 'UltaxVideo.dll', 'UltaxCodec.dll',
-    'README.md', 'LICENSE', 'docs\virtual-display.md',
+    'README.md', 'LICENSE', 'docs\virtual-display.md', 'docs\0.1.3-dev.1.md',
     'docs\dotnet\LICENSE.TXT', 'docs\dotnet\THIRD-PARTY-NOTICES.TXT', 'docs\dotnet\WindowsDesktop-LICENSE.txt'
 )
 $files = Get-ChildItem -LiteralPath $output -File -Force -Recurse |
