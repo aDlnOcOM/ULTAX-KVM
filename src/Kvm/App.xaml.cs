@@ -10,6 +10,8 @@ namespace Ultax;
 public partial class App : Application
 {
     private Mutex? single;
+    private EventWaitHandle? showRequested;
+    private RegisteredWaitHandle? showListener;
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -78,16 +80,31 @@ public partial class App : Application
             catch (Exception error) { Console.Error.WriteLine(error); Shutdown(1); }
             return;
         }
+        showRequested = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\ULTAXKVM_0_Show");
         single = new Mutex(true, @"Local\ULTAXKVM_0", out var created);
         if (!created)
         {
-            MessageBox.Show("ULTAX KVM уже запущен.", "ULTAX KVM");
+            showRequested.Set();
             Shutdown();
             return;
         }
         ShutdownMode = ShutdownMode.OnMainWindowClose;
-        MainWindow = new MainWindow();
-        MainWindow.Show();
+        var main = new MainWindow();
+        MainWindow = main;
+        main.Show();
+        main.StartTray();
+        showListener = ThreadPool.RegisterWaitForSingleObject(showRequested, (_, _) =>
+        {
+            if (!Dispatcher.HasShutdownStarted) Dispatcher.InvokeAsync(main.Reopen);
+        }, null, Timeout.Infinite, false);
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        showListener?.Unregister(null);
+        showRequested?.Dispose();
+        single?.Dispose();
+        base.OnExit(e);
     }
 
     private static void Render()

@@ -38,6 +38,7 @@ internal sealed partial class Link
 
     private int nextClip, lastClip;
     private Transfer? incoming, outgoing;
+    internal bool Transferring { get { lock (gate) return incoming != null || outgoing != null; } }
     private ClipAccess access;
     internal ClipAccess Access { get { lock (gate) return closed ? default : access; } }
     internal event Action? AccessChanged;

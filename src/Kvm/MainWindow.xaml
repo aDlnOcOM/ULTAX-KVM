@@ -17,7 +17,7 @@
               <Path Stroke="#CAD0DA" Data="M0 5 H12"/></Button>
             <Button x:Name="MaximizeButton" Style="{StaticResource Quiet}" Width="46" Click="Maximize" AutomationProperties.Name="Развернуть или восстановить">
               <Path Stroke="#CAD0DA" Data="M0 0 H11 V11 H0 Z"/></Button>
-            <Button Style="{StaticResource Quiet}" Width="46" Click="Exit" AutomationProperties.Name="Закрыть">
+            <Button Style="{StaticResource Quiet}" Width="46" Click="Exit" AutomationProperties.Name="Скрыть в трей" ToolTip="Скрыть в трей">
               <Path Stroke="#CAD0DA" Data="M0 0 L11 11 M11 0 L0 11"/></Button>
           </StackPanel>
           <StackPanel Orientation="Horizontal" Margin="21,0,0,0">

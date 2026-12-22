@@ -69,6 +69,7 @@ internal sealed class Profiles
     public int FormatVersion { get; set; }
     public Settings Defaults { get; set; } = new();
     public LastConnection? Last { get; set; }
+    public bool MinimizeToTray { get; set; }
     public Dictionary<Guid, Device> Devices { get; init; } = new();
     private static readonly JsonSerializerOptions Format = new() { WriteIndented = true };
 

@@ -251,6 +251,7 @@ public partial class MainWindow
         {
             Array.Clear(item.Data!);
             session.Acknowledge(item, applied);
+            if (applied && files is { Length: > 0 }) receivedFolder = Path.GetDirectoryName(files[0]);
             if (!applied && files != null) ClipboardFiles.Discard(files);
             if (!applied && link == session && !token.IsCancellationRequested) ClipNotice("Передача отменена.");
         }

@@ -85,6 +85,7 @@ public partial class MainWindow : Window
         StateChanged += (_,_) => Root.Margin = WindowState == WindowState.Maximized ? new Thickness(6) : new Thickness(0);
         check.Tick += (_,_) =>
         {
+            RefreshTray();
             if (link != null && DesktopInput.UltaxDesktopReady() == 0) Cancel("Рабочий стол недоступен. Подключитесь заново.");
             if (DesktopInput.NeedsCleanup && DesktopInput.UltaxDesktopReady() != 0) new DesktopInput().Release();
         };
@@ -95,9 +96,24 @@ public partial class MainWindow : Window
         SystemEvents.SessionSwitch += SessionChanged;
         SystemEvents.DisplaySettingsChanged += DisplayChanged;
         SystemEvents.PowerModeChanged += PowerChanged;
-        Closing += (_,_) =>
+        Closing += (_,args) =>
         {
+            if (!quitting && tray != null && !Dispatcher.HasShutdownStarted)
+            {
+                args.Cancel = true;
+                Dispatcher.InvokeAsync(() =>
+                {
+                    if (!quitting && !exiting && IsVisible) HideInTray();
+                });
+                return;
+            }
             exiting = true;
+            if (tray != null)
+            {
+                Application.Current.SessionEnding -= EndSession;
+                tray.Dispose();
+                tray = null;
+            }
             SystemEvents.SessionSwitch -= SessionChanged;
             SystemEvents.DisplaySettingsChanged -= DisplayChanged;
             SystemEvents.PowerModeChanged -= PowerChanged;
@@ -131,6 +147,7 @@ public partial class MainWindow : Window
 
     private nint Messages(nint win, int message, nint w, nint l, ref bool handled)
     {
+        if (TrayMessage(message, w, l)) { handled = true; return 0; }
         const int wmNcHitTest = 0x84, htMaxButton = 9;
         if (message == wmNcHitTest && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) &&
             MaximizeButton.IsVisible && OnMaximizeButton(
@@ -332,6 +349,7 @@ public partial class MainWindow : Window
         AddButton(line,"Сбросить", () => slider.Value = 100);
         Section("Остановка сеанса", "При потере фокуса окно управления закрывается. Если второй ПК перестаёт отвечать, соединение автоматически завершается.");
         RenderHandoffTrace();
+        RenderTrayOptions();
     }
 
     private void RenderConnection()
@@ -457,6 +475,7 @@ public partial class MainWindow : Window
                     approval = new(TaskCreationOptions.RunContinuationsAsynchronously);
                     status = "Подтвердите подключение";
                     Switch(View.Connection);
+                    if (!IsVisible) tray?.Notify("Запрос подключения. Откройте ULTAX KVM и сверьте код на обоих ПК.");
                     return approval.Task;
                 });
                 return await decision;

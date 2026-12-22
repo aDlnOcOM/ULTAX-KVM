@@ -42,8 +42,10 @@ internal static partial class SelfTest
         string path = Path.Combine(Path.GetTempPath(), $"ultax-{Guid.NewGuid():N}.json");
         try
         {
+            config.MinimizeToTray = true;
             config.Save(path);
             var read = Profiles.Load(path);
+            Verify(read.MinimizeToTray && !new Profiles().MinimizeToTray, "minimize to tray is optional and persists");
             Verify(read.LocalId == config.LocalId && read.Devices[first] == config.Devices[first] &&
                 read.Devices[next] == config.Devices[next], "profile persistence");
             Verify(read.Last == null, "old profiles do not guess the most recent device");
