@@ -14,6 +14,7 @@ public partial class MainWindow
     private Guid selectedId;
     private bool paused, unreadable;
     private Share clipboardMode = Share.Both;
+    private int inboxMiB = FileInbox.DefaultLimit;
     private bool matchPointer = true;
     private KeyBindings bindings = KeyBindings.Default;
     private int guardSize = 32, zoneFrom, zoneTo = 100;
@@ -27,7 +28,8 @@ public partial class MainWindow
     private Settings Snapshot() => new(Speed: (int)Math.Round(speed * 100), Side: edge, Delay: edgeDelay,
         Guard: guardSize, From: zoneFrom, To: zoneTo, Exclusions: exclusions, Volume: volume, Resolution: resolution,
         VideoMbps: videoMbps, EdgeDisplay: edgePath, SecondDisplay: secondPath,
-        Clipboard: clipboardMode, MatchPointer: matchPointer, Bindings: bindings, OutputId: pinnedOutput, Desk: savedDesk);
+        Clipboard: clipboardMode, MatchPointer: matchPointer, Bindings: bindings, OutputId: pinnedOutput, Desk: savedDesk,
+        InboxMiB: inboxMiB);
 
     private void LoadProfiles()
     {
@@ -73,6 +75,7 @@ public partial class MainWindow
         ReloadEdgeMap();
         edgeDelay = opt.Delay;
         clipboardMode = opt.Clipboard;
+        inboxMiB = opt.InboxMiB;
         matchPointer = opt.MatchPointer;
         guardSize = opt.Guard;
         zoneFrom = opt.From;

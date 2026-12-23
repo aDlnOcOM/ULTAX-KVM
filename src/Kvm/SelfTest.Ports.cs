@@ -6,7 +6,7 @@ namespace Ultax;
 
 internal static partial class SelfTest
 {
-    private static async Task CheckPorts()
+    internal static async Task CheckPorts(bool extended = false)
     {
         var basic = new PortPlan();
         Verify(basic.DialOrder(24835).SequenceEqual([24835, 24830, 24833, 24834, 24836]) &&
@@ -35,7 +35,7 @@ internal static partial class SelfTest
             new[] { "10.0.0.1:0", "10.0.0.1:5000:5", "8.8.8.8", "10.1", "localhost", "127.0.0.1" }
                 .All(s => PortPlan.ParseDestination(s, Lan.Port) == null), "parse private IPv4 with optional explicit port");
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(extended ? 720 : 90));
         var ct = timeout.Token;
         var ip = IPAddress.Loopback;
         static int Number(TcpListener server) => ((IPEndPoint)server.LocalEndpoint).Port;
@@ -62,16 +62,17 @@ internal static partial class SelfTest
         using var left = await dial;
         Verify(tried.SequenceEqual([port, spare]) && left.Local.Address.Equals(ip) && left.Remote.Port == spare &&
             left.Pair.SupportsPorts && right.SupportsPorts && left.Pair.SupportsDesk && right.SupportsDesk,
-            "protocol 10 reaches a reserve after a nonresponsive listener and verifies both profile IDs");
+            "protocol 11 reaches a reserve and verifies both profile IDs");
+        Verify(left.Pair.SupportsFiles && right.SupportsFiles, "both peers agree on streamed file cards");
         using var reserved = Lan.Listen(ip, [0]);
         int audioSpare = Number(reserved), videoSpare = TestPort();
         reserved.Stop();
         var plan = new PortPlan(port, $"{spare}, {audioSpare}, {videoSpare}");
         var sink = new FakeInput();
         using var a = new Link(true, new FakeInput(), mappedEdges: true, edgePairs: true, desktop: true)
-            { MediaPorts = plan, ControlPort = spare, SupportsDesk = true };
+            { MediaPorts = plan, ControlPort = spare, SupportsDesk = true, SupportsFiles = true };
         using var b = new Link(false, sink, mappedEdges: true, edgePairs: true, desktop: true)
-            { MediaPorts = plan, ControlPort = spare, SupportsDesk = true };
+            { MediaPorts = plan, ControlPort = spare, SupportsDesk = true, SupportsFiles = true };
         foreach (var side in new[] { a, b })
         {
             side.EnableAudio(true);
@@ -82,6 +83,7 @@ internal static partial class SelfTest
         try
         {
             await CheckDeskNetwork(a, b, sink, ct);
+            await CheckFiles(a, b, left.Pair, right, sink, port, extended, ct);
             a.ChooseAudio(AudioMode.Listen);
             b.ChooseAudio(AudioMode.Send);
             await Until(() => a.Audio.Live && b.Audio.Live, ct);

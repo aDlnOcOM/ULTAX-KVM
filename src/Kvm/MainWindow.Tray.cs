@@ -78,7 +78,8 @@ public partial class MainWindow
         return true;
     }
 
-    private bool Transferring => sendingDrag != null || receivingDrag != 0 || link?.Transferring == true;
+    private bool Transferring => sendingDrag != null || receivingDrag != 0 || link?.Transferring == true ||
+        fileJob != null || fileQueue.Count > 0;
 
     private void RefreshTray()
     {
@@ -120,7 +121,12 @@ public partial class MainWindow
         items.Add(new("Вернуть управление", control == null ? null : () => control?.Close()));
         items.Add(new("Остановить звук", currentRoute.Local == AudioMode.Off ? null : StopAudio));
         items.Add(new("Остановить показ", session?.Video.Busy == true ? StopVideo : DisplayPending ? StopTransition : null));
-        items.Add(new("Полученные файлы", receivedFolder == null ? null : OpenReceivedFolder));
+        items.Add(new("Карточки файлов", () =>
+        {
+            OpenView(View.Clipboard);
+            Page.ScrollToEnd();
+        }));
+        items.Add(new("Последняя папка", receivedFolder == null ? null : OpenReceivedFolder));
         items.Add(new(WaitingInBackground ? "Остановить приём" : "Отключиться", connecting == null ? null : () =>
         {
             if (connecting != null && session == link) Cancel("Соединение закрыто.");

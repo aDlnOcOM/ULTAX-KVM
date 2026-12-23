@@ -18,6 +18,7 @@ public partial class MainWindow
             "Резервные порты " + (string.IsNullOrWhiteSpace(link.MediaPorts.Reserves) ? "отключены" : link.MediaPorts.Reserves);
         if (currentRoute.Live) label += "    ·    Звук " + (audio > 0 ? audio : Pairing.AudioPort);
         if (link.Video.Accepted) label += "    ·    Видео " + (video > 0 ? video : Pairing.VideoPort);
+        if (link.ActiveFilePort is > 0 and var filePort) label += "    ·    Файлы " + filePort;
         if (portInfo.Text != label) portInfo.Text = label;
     }
 
@@ -174,7 +175,7 @@ public partial class MainWindow
         }
         RenderAddresses();
         var network = Section("Порты TCP",
-            "Укажите до шести резервных портов через запятую. Используйте одинаковый список на обоих ПК. Пустое поле отключает резерв. Звук и видео сначала используют 24831 и 24832.");
+            "Укажите до шести резервных портов через запятую. Используйте одинаковый список на обоих ПК. Пустое поле отключает резерв. Первые порты для звука, видео и файлов — 24831, 24832 и 24837.");
         var primary = Input(network, "Управление", item.Plan.Primary.ToString(), 105, 5);
         var reserve = Input(network, "Резервные порты", item.Plan.Reserves, 355, 64);
         var save = Row(network);

@@ -65,13 +65,14 @@ internal sealed class PairingRejected : Exception;
 
 internal sealed record PairedConnection(SslStream Stream, string Name, Guid Device, X509Certificate2 Certificate,
     byte[] PeerPin, bool SupportsAudio, bool SupportsVideo, bool SupportsEdgeMap, bool SupportsPairs,
-    bool SupportsV8, bool SupportsPorts = false, bool SupportsDesk = false) : IDisposable
+    bool SupportsV8, bool SupportsPorts = false, bool SupportsDesk = false, bool SupportsFiles = false) : IDisposable
 {
     public void Dispose() { Stream.Dispose(); Certificate.Dispose(); }
 }
 
 internal static partial class Pairing
 {
+    private static readonly SslApplicationProtocol FileCards = new("ultax-kvm/11");
     private static readonly SslApplicationProtocol JoinedScreens = new("ultax-kvm/10");
     private static readonly SslApplicationProtocol NegotiatedPorts = new("ultax-kvm/9");
     private static readonly SslApplicationProtocol Desktop = new("ultax-kvm/8");
@@ -113,7 +114,7 @@ internal static partial class Pairing
     }
 
     internal static async Task<PairedConnection> Authenticate(TcpClient socket, bool controller,
-        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 10, Guid expected = default,
+        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 11, Guid expected = default,
         PairTrust? trust = null)
     {
         socket.NoDelay = true;
@@ -126,7 +127,8 @@ internal static partial class Pairing
             7 => [Pairs, Mapped, Protocol, WithSound, Legacy],
             8 => [Desktop, Pairs, Mapped, Protocol, WithSound, Legacy],
             9 => [NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy],
-            _ => [JoinedScreens, NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy]
+            10 => [JoinedScreens, NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy],
+            _ => [FileCards, JoinedScreens, NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy]
         };
         var stream = new SslStream(socket.GetStream(), false, Provisional);
         try
@@ -145,7 +147,8 @@ internal static partial class Pairing
                     EnabledSslProtocols = Allowed, ApplicationProtocols = protocols,
                     AllowRenegotiation = false, AllowTlsResume = false
                 }, ct);
-            bool desk = stream.NegotiatedApplicationProtocol == JoinedScreens;
+            bool files = stream.NegotiatedApplicationProtocol == FileCards;
+            bool desk = files || stream.NegotiatedApplicationProtocol == JoinedScreens;
             bool ports = desk || stream.NegotiatedApplicationProtocol == NegotiatedPorts;
             bool desktop = ports || stream.NegotiatedApplicationProtocol == Desktop;
             bool pairs = desktop || stream.NegotiatedApplicationProtocol == Pairs;
@@ -206,7 +209,7 @@ internal static partial class Pairing
             if (!matches) throw new UnexpectedDevice();
             if (automatic || ports && await BothAgree(stream, trust?.Requested == true, ct))
                 trust!.Commit(device, peerId, controller, identity.Envelope, peer);
-            return new(stream, host, peerId, cert, peer, audio, video, mapped, pairs, desktop, ports, desk);
+            return new(stream, host, peerId, cert, peer, audio, video, mapped, pairs, desktop, ports, desk, files);
         }
         catch { stream.Dispose(); cert.Dispose(); throw; }
     }
@@ -220,7 +223,8 @@ internal enum Op
     AudioChoice = 30,
     VideoOffer = 40, VideoAccept, VideoStop, VideoFrame, VideoAck, VideoFormat,
     EdgePairPlan = 50, AudioEndpoint = 51, VideoEndpoint = 52,
-    Screens = 60, DeskPlan, DeskAck, DeskRequest
+    Screens = 60, DeskPlan, DeskAck, DeskRequest,
+    ParcelOffer = 70, ParcelEndpoint, ParcelStop
 }
 
 internal readonly record struct Frame(Op Kind, int Id, int X = 0, int Y = 0, byte[]? Body = null)
@@ -370,7 +374,10 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                 case >= Op.ClipMode and <= Op.DragEnd or Op.DragReady:
                     ReceiveClip(packet, block);
                     break;
-                case Op.AudioEndpoint or Op.VideoEndpoint:
+                case Op.ParcelOffer or Op.ParcelStop:
+                    ReceiveParcel(packet);
+                    break;
+                case Op.AudioEndpoint or Op.VideoEndpoint or Op.ParcelEndpoint:
                     ReceiveEndpoint(packet);
                     break;
                 case Op.AudioChoice:
@@ -557,6 +564,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
         {
             if (closed) return;
             closed = true;
+            if (parcel != null) EndParcel(parcel, ParcelError.Connection);
             StopAudioLease();
             RevokeVideo();
             ResetClip();

@@ -20,8 +20,8 @@ internal sealed partial class Link
     {
         lock (gate)
         {
-            int other = PortOf(hello.Kind == Op.AudioChoice ? videoEndpoint : audioEndpoint);
-            return MediaPorts!.Candidates(preferred).Where(p => p != ControlPort && p != other).ToArray();
+            return MediaPorts!.Candidates(preferred).Where(p => p != ControlPort && p != PortOf(audioEndpoint) &&
+                p != PortOf(videoEndpoint) && p != PortOf(parcelEndpoint)).ToArray();
         }
     }
 
@@ -38,6 +38,8 @@ internal sealed partial class Link
                 controller ? audio.PeerId : audio.LocalId), audioEndpoint);
         if (!closed && hello.Kind == Op.VideoAccept && hello == video.Hello && video.Accepted && videoEndpoint != null)
             return (new(Op.VideoEndpoint, video.Id), videoEndpoint);
+        if (!closed && hello.Kind == Op.ParcelOffer && hello == parcel?.Hello && parcelEndpoint != null)
+            return (new(Op.ParcelEndpoint, hello.Id, hello.X), parcelEndpoint);
         throw new OperationCanceledException("Media operation changed.");
     }
 
@@ -58,6 +60,12 @@ internal sealed partial class Link
         {
             if (audio.Live && packet.Id == audio.LocalId && packet.X == audio.PeerId)
                 audioEndpoint?.TrySetResult(packet.Y);
+        }
+        else if (packet.Kind == Op.ParcelEndpoint)
+        {
+            if (!SupportsFiles) throw new InvalidDataException();
+            if (parcel != null && parcel.Hello.Id == packet.Id && parcel.Hello.X == packet.X)
+                parcelEndpoint?.TrySetResult(packet.Y);
         }
         else if (video.Accepted && packet.Id == video.Id && packet.X == 0)
             videoEndpoint?.TrySetResult(packet.Y);

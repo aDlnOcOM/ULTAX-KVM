@@ -48,6 +48,12 @@ public partial class App : Application
             catch (Exception error) { Console.Error.WriteLine(error); Shutdown(1); }
             return;
         }
+        if (e.Args.Contains("--file-test"))
+        {
+            try { Task.Run(() => SelfTest.CheckPorts(true)).GetAwaiter().GetResult(); Shutdown(0); }
+            catch (Exception error) { Console.Error.WriteLine(error); Shutdown(1); }
+            return;
+        }
         if (e.Args.Contains("--self-test"))
         {
             try
@@ -77,6 +83,7 @@ public partial class App : Application
                 Ultax.MainWindow.CheckModeUI();
                 Ultax.MainWindow.CheckLocationUI();
                 Ultax.MainWindow.CheckDeskUI();
+                Ultax.MainWindow.CheckCards(false);
                 DropCheck.CheckFileList();
                 Task.Run(SelfTest.Run).GetAwaiter().GetResult();
                 Shutdown(0);
@@ -86,6 +93,7 @@ public partial class App : Application
         }
         if (e.Args.Contains("--preview"))
         {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
             try { Render(); Shutdown(0); }
             catch (Exception error) { Console.Error.WriteLine(error); Shutdown(1); }
             return;
@@ -121,6 +129,7 @@ public partial class App : Application
     {
         Directory.CreateDirectory("out");
         DropCheck.Preview();
+        Ultax.MainWindow.CheckCards(true);
         using var session = new Link(true, new DesktopInput());
         foreach (Crossing? crossing in new Crossing?[] { null, new(Edge.Right, 200, 32000) })
         {
@@ -135,7 +144,7 @@ public partial class App : Application
         }
         Console.WriteLine("PASS control window layouts (manual and edge).");
         double minimum = double.PositiveInfinity;
-        const int states = 53;
+        const int states = 54;
         Size[] sizes = [new(1120,744), new(952,628), new(853,480), new(500,440)];
         for (int i = 0; i < states * sizes.Length; ++i)
         {
@@ -179,7 +188,7 @@ public partial class App : Application
         return 0.2126 * Linear(color.R) + 0.7152 * Linear(color.G) + 0.0722 * Linear(color.B);
     }
 
-    private static int CheckVisuals(DependencyObject root, Color background, ref double minimum)
+    internal static int CheckVisuals(DependencyObject root, Color background, ref double minimum)
     {
         if (root is UIElement e && (e.Visibility != Visibility.Visible || !e.IsEnabled)) return 0;
         var brush = root switch

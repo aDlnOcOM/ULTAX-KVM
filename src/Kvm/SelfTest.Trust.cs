@@ -32,7 +32,8 @@ internal static partial class SelfTest
             using var pairB = right.Result;
             if (automatic != a.Automatic || automatic != b.Automatic || first != second ||
                 automatic != (first == null) || !pairA.Stream.IsMutuallyAuthenticated || !pairB.Stream.IsMutuallyAuthenticated ||
-                pairA.SupportsDesk != (version >= 10) || pairB.SupportsDesk != (version >= 10))
+                pairA.SupportsDesk != (version >= 10) || pairB.SupportsDesk != (version >= 10) ||
+                pairA.SupportsFiles != (version >= 11) || pairB.SupportsFiles != (version >= 11))
                 throw new InvalidOperationException("Unexpected trust or manual confirmation state.");
         }
 

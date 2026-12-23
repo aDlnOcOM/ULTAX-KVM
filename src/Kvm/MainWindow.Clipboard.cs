@@ -79,6 +79,7 @@ public partial class MainWindow
                 if (!listening) clipNote = "Автоматическая отправка недоступна. Используйте кнопку отправки.";
             }
             UpdateSharingIndicator();
+            if (session.SupportsFiles) RefreshEdgeTimer();
             if (current == View.Clipboard) Switch(View.Clipboard);
         });
         session.ClipStatus += text => Dispatcher.InvokeAsync(() =>
@@ -299,8 +300,13 @@ public partial class MainWindow
         clipFeedback.Margin = new(0,12,0,0);
         AutomationProperties.SetLiveSetting(clipFeedback, AutomationLiveSetting.Polite);
         route.Children.Add(clipFeedback);
-        Section("Что передаётся", session?.SupportsV8 == false ? "Второй ПК поддерживает только текст. Установите 0.1.2 на оба ПК." :
-            "Текст до 64 КиБ, изображения и до 32 локальных файлов. Предел передачи — 32 МиБ. Папки и ярлыки не передаются. Перед копированием секретов выключите обмен.");
-        Section("Перетаскивание", "Перетащите файлы к настроенному краю. Дождитесь указателя на другом ПК и отпустите кнопку над окном, которое принимает файлы. Исходные файлы сохранятся.");
+        Section("Обычное копирование · Ctrl + C", session?.SupportsV8 == false ? "Второй ПК поддерживает только текст. Установите 0.1.2 на оба ПК." :
+            "Текст до 64 КиБ, изображения и до 32 локальных файлов. Предел буфера — 32 МиБ. Для крупных файлов используйте стык экранов. Перед копированием секретов выключите обмен.");
+        if (session == null || session.SupportsFiles) RenderFiles();
+        else
+        {
+            Section("Перетаскивание · прежняя версия", "Для карточек файлов обновите оба ПК до dev.4. С прежней версией удерживайте кнопку до появления указателя на другом ПК. Отпустите её над окном приложения.");
+            RenderInbox();
+        }
     }
 }

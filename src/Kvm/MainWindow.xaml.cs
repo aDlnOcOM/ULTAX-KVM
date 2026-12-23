@@ -96,6 +96,7 @@ public partial class MainWindow : Window
         {
             RefreshTray();
             RenderActivePorts();
+            UpdateFileStatus();
             if (link != null && DesktopInput.UltaxDesktopReady() == 0) Cancel("Рабочий стол недоступен. Подключитесь заново.");
             if (DesktopInput.NeedsCleanup && DesktopInput.UltaxDesktopReady() != 0) new DesktopInput().Release();
         };
@@ -130,6 +131,11 @@ public partial class MainWindow : Window
             check.Stop();
             CloseMonitorLabels();
             Cancel("");
+            if (fileWorker is { IsCompleted: false } worker)
+            {
+                try { worker.Wait(TimeSpan.FromSeconds(3)); }
+                catch (AggregateException) { }
+            }
             hotkeys.Clear();
         };
     }
@@ -291,6 +297,7 @@ public partial class MainWindow : Window
         soundMeter = null;
         soundStats = null;
         clipFeedback = null;
+        fileStatus = null;
         portInfo = null;
         if (next is View.Options or View.Edges) Footer.Text = "Профиль · " + ProfileName;
         selectedSide = selectedDelay = null;
@@ -573,12 +580,14 @@ public partial class MainWindow : Window
             }
             using var session = new Link(initiating, new DesktopInput(), NativeClip.GetClipboardSequenceNumber,
                 pair.SupportsEdgeMap, pair.SupportsPairs, pair.SupportsV8)
-                { SupportsDesk = pair.SupportsDesk, Trace = handoffs, ControlPort = controlEndpoint.Port, MediaPorts = pair.SupportsPorts ? plan : null };
+                { SupportsDesk = pair.SupportsDesk, SupportsFiles = pair.SupportsFiles, Trace = handoffs,
+                    ControlPort = controlEndpoint.Port, MediaPorts = pair.SupportsPorts ? plan : null };
             link = session;
             if (background) tray?.Notify("Доверенный ПК подключён · " + ProfileName);
             ConnectSound(session, pair, connected.Local.Address, connected.Remote.Address);
             ConnectVideo(session, pair, connected.Local.Address, connected.Remote.Address);
             ConnectClipboard(session);
+            ConnectFiles(session, pair, connected.Local.Address, connected.Remote.Address);
             ConnectEdges(session);
             session.Changed += on => Dispatcher.InvokeAsync(() =>
             {
@@ -632,6 +641,7 @@ public partial class MainWindow : Window
         legacyEditor = false;
         ClearVideo();
         ClearAudio();
+        DisconnectFiles();
         StopSharing();
         RefreshEdgeTimer();
         approval?.TrySetCanceled();
@@ -738,7 +748,8 @@ public partial class MainWindow : Window
 
     internal void PreviewPage(int page)
     {
-        if (page >= 47) PreviewDesk(page);
+        if (page == 53) { PreviewPage(12); Switch(View.Clipboard); }
+        else if (page >= 47) PreviewDesk(page);
         else if (page is 45 or 46)
         {
             PreviewPage(12);
@@ -821,7 +832,7 @@ public partial class MainWindow : Window
         Section("2. Подключитесь с этого ПК", "Введите IP-адрес второго ПК. Сверьте все пять групп кода на двух экранах. Для входа без кода в будущем включите «Доверять этому ПК» на обеих сторонах. Подтвердите совпадение кода.");
         Section("3. Передайте ввод", $"Нажмите «Управлять ПК» или {Shortcut}. Для возврата нажмите {ReturnLabel}. Изображение остаётся на каждом ПК.");
         Section("4. Включите переход через край", $"На ПК A откройте «Экраны». Совместите края экранов двух ПК и нажмите «Применить карту». После подтверждения на обоих ПК стык станет зелёным. Для возврата подведите курсор к зелёному участку или нажмите {ReturnLabel}. Со старыми версиями выберите монитор на каждом ПК и сторону перехода на A.");
-        Section("5. Настройте общий буфер", "На обоих ПК откройте «Буфер обмена». Обмен включён по умолчанию. Скопируйте текст, изображение или файлы. Дождитесь доставки и нажмите Ctrl + V.");
+        Section("5. Настройте общий буфер", "На обоих ПК откройте «Буфер обмена». Обмен включён по умолчанию. Для крупных файлов задайте лимит приёма. Перетащите файл к стыку и отпустите в области передачи. Перетащите готовую карточку в нужное окно. Вернуть скрытую карточку можно из трея.");
         Section("6. Объедините звук", "Откройте «Звук» на обоих ПК. На ПК с наушниками выберите их и нажмите «Слушать второй ПК». На другом ПК выберите выход приложения и нажмите «Передавать звук». Для звука нужен TCP-порт 24831.");
         Section("7. Покажите экран", $"Откройте «Трансляция» на обоих ПК. На ПК A выберите источник и нажмите «Начать показ». На ПК B выберите «В окне» или «На весь экран». Для возврата к KVM нажмите {Shortcut}. Для видео нужен TCP-порт 24832.");
         Section("8. Переключайте режимы", $"На ПК A назначьте источник для {ModeShortcut}. Нажмите сочетание и отпустите все клавиши. Подтвердите показ на ПК B. Повторное нажатие на ПК A завершит показ. При отключении ПК назначение сбрасывается.");

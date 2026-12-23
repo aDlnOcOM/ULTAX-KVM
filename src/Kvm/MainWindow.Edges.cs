@@ -91,7 +91,7 @@ public partial class MainWindow
             var state = desk.Edges;
             if (state.Routes.Mapped is { } tracks) foreach (var track in tracks) track.Gate.Reset();
             watchEdge.IsEnabled = !desk.Video.Busy && !DisplayPending && state.Ready &&
-                (controller ? control == null && !paused : desk.Current.Route != null);
+                (controller ? control == null && !paused : desk.Current.Route != null || desk.SupportsFiles && desk.Access.Send);
             return;
         }
         if (link != null && !DisplayPending)

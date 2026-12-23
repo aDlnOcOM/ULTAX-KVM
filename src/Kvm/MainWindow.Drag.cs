@@ -121,6 +121,7 @@ public partial class MainWindow
     {
         var panel = dropZone;
         dropZone = null;
+        hoveredUntil = 0;
         dropTrack = null;
         // A drop or drag-leave can run inside the OLE window procedure.
         // Unregister the drop target after returning control to Windows.
@@ -153,7 +154,14 @@ public partial class MainWindow
 
     private bool WatchDrag(Link session, EdgeState state)
     {
-        if (receivingDrag != 0) return true;
+        if (receivingDrag != 0 || FileCard.Dragging) return true;
+        if (ignoredDrag)
+        {
+            if (LeftHeld) return true;
+            ignoredDrag = false;
+        }
+        if (session.SupportsFiles && dropZone != null && hoveredUntil != 0 &&
+            (LeftHeld || Environment.TickCount64 < hoveredUntil)) return true;
         if (sendingDrag is { } drag)
         {
             if (session != drag.Session || Environment.TickCount64 - drag.Started > 60000 ||
@@ -172,7 +180,8 @@ public partial class MainWindow
             return true;
         }
         if (!session.SupportsV8 || !session.Access.Send || !state.Ready || !LeftHeld ||
-            controller && (session.Active || BlockedByApp()) || !controller && session.Current.Route == null)
+            controller && (session.Active || BlockedByApp()) ||
+            !controller && !session.SupportsFiles && session.Current.Route == null)
         {
             if (dropZone != null) CloseDropZone();
             return false;
@@ -181,11 +190,16 @@ public partial class MainWindow
         foreach (var track in state.Routes.Mapped ?? new[] { state.Routes.First, state.Routes.Second })
         {
             if (track == null) continue;
-            var point = cursor is { Flags: 1 } c ? track.Point(c.X, c.Y) : default;
+            var point = cursor is { } c && (session.SupportsFiles || c.Flags == 1) ? track.Point(c.X, c.Y) : default;
             if (!point.Valid || point.Distance(track.Side) > 128) continue;
             int part = track.Segment(point.Along(track.Side));
             if (part < 0) continue;
-            if (dropTrack != track || dropPart != part) OpenDropZone(session, track, part);
+            if (dropTrack != track || dropPart != part)
+            {
+                if (session.SupportsFiles) OpenFileTarget(session, track, part);
+                else OpenDropZone(session, track, part);
+            }
+            if (session.SupportsFiles) track.Gate.Reset();
             return true;
         }
         CloseDropZone();

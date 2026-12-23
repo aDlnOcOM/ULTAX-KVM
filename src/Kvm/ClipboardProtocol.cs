@@ -64,6 +64,7 @@ internal sealed partial class Link
             if (closed || access.Local == mode) return;
             ResetClip();
             access = access with { Local = mode, LocalEpoch = access.LocalEpoch + 1 };
+            CheckParcelPermission();
             Queue(new(Op.ClipMode, access.LocalEpoch, (int)mode));
             AccessChanged?.Invoke();
         }
@@ -201,6 +202,7 @@ internal sealed partial class Link
                     throw new InvalidDataException("Invalid clipboard permission.");
                 ResetClip();
                 access = access with { Remote = (Share)f.X, RemoteEpoch = f.Id };
+                CheckParcelPermission();
                 AccessChanged?.Invoke();
                 break;
             case Op.DragReady:
@@ -215,6 +217,7 @@ internal sealed partial class Link
                 if (f.Id <= lastClip) return;
                 lastClip = f.Id;
                 if (!access.Receive || f.Y != access.LocalEpoch || !AcceptFormat(f.Kind, f.X) ||
+                    SupportsFiles && f.Kind == Op.ClipDrag ||
                     outgoing != null || incoming?.Kind == Op.ClipDrag ||
                     f.Kind == Op.ClipDrag && (active == 0 || route == null))
                 {
