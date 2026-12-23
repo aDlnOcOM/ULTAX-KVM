@@ -65,13 +65,14 @@ internal sealed class PairingRejected : Exception;
 
 internal sealed record PairedConnection(SslStream Stream, string Name, Guid Device, X509Certificate2 Certificate,
     byte[] PeerPin, bool SupportsAudio, bool SupportsVideo, bool SupportsEdgeMap, bool SupportsPairs,
-    bool SupportsV8, bool SupportsPorts = false) : IDisposable
+    bool SupportsV8, bool SupportsPorts = false, bool SupportsDesk = false) : IDisposable
 {
     public void Dispose() { Stream.Dispose(); Certificate.Dispose(); }
 }
 
 internal static partial class Pairing
 {
+    private static readonly SslApplicationProtocol JoinedScreens = new("ultax-kvm/10");
     private static readonly SslApplicationProtocol NegotiatedPorts = new("ultax-kvm/9");
     private static readonly SslApplicationProtocol Desktop = new("ultax-kvm/8");
     private static readonly SslApplicationProtocol Pairs = new("ultax-kvm/7");
@@ -112,7 +113,7 @@ internal static partial class Pairing
     }
 
     internal static async Task<PairedConnection> Authenticate(TcpClient socket, bool controller,
-        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 9, Guid expected = default,
+        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 10, Guid expected = default,
         PairTrust? trust = null)
     {
         socket.NoDelay = true;
@@ -124,7 +125,8 @@ internal static partial class Pairing
             6 => [Mapped, Protocol, WithSound, Legacy],
             7 => [Pairs, Mapped, Protocol, WithSound, Legacy],
             8 => [Desktop, Pairs, Mapped, Protocol, WithSound, Legacy],
-            _ => [NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy]
+            9 => [NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy],
+            _ => [JoinedScreens, NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy]
         };
         var stream = new SslStream(socket.GetStream(), false, Provisional);
         try
@@ -143,7 +145,8 @@ internal static partial class Pairing
                     EnabledSslProtocols = Allowed, ApplicationProtocols = protocols,
                     AllowRenegotiation = false, AllowTlsResume = false
                 }, ct);
-            bool ports = stream.NegotiatedApplicationProtocol == NegotiatedPorts;
+            bool desk = stream.NegotiatedApplicationProtocol == JoinedScreens;
+            bool ports = desk || stream.NegotiatedApplicationProtocol == NegotiatedPorts;
             bool desktop = ports || stream.NegotiatedApplicationProtocol == Desktop;
             bool pairs = desktop || stream.NegotiatedApplicationProtocol == Pairs;
             bool mapped = pairs || stream.NegotiatedApplicationProtocol == Mapped;
@@ -203,7 +206,7 @@ internal static partial class Pairing
             if (!matches) throw new UnexpectedDevice();
             if (automatic || ports && await BothAgree(stream, trust?.Requested == true, ct))
                 trust!.Commit(device, peerId, controller, identity.Envelope, peer);
-            return new(stream, host, peerId, cert, peer, audio, video, mapped, pairs, desktop, ports);
+            return new(stream, host, peerId, cert, peer, audio, video, mapped, pairs, desktop, ports, desk);
         }
         catch { stream.Dispose(); cert.Dispose(); throw; }
     }
@@ -216,10 +219,11 @@ internal enum Op
     ClipMode = 20, ClipOffer, ClipPull, ClipData, ClipAck, ClipAbort, ClipImage, ClipFiles, ClipDrag, DragEnd, DragReady = 31,
     AudioChoice = 30,
     VideoOffer = 40, VideoAccept, VideoStop, VideoFrame, VideoAck, VideoFormat,
-    EdgePairPlan = 50, AudioEndpoint = 51, VideoEndpoint = 52
+    EdgePairPlan = 50, AudioEndpoint = 51, VideoEndpoint = 52,
+    Screens = 60, DeskPlan, DeskAck, DeskRequest
 }
 
-internal readonly record struct Frame(Op Kind, int Id, int X = 0, int Y = 0)
+internal readonly record struct Frame(Op Kind, int Id, int X = 0, int Y = 0, byte[]? Body = null)
 {
     // Combine only consecutive pixels on the same ray. Reversals and turns
     // must survive, particularly near a clipped edge or a monitor boundary.
@@ -262,7 +266,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
     private long responseAt, askedAt;
     private bool closed;
     private Crossing? route;
-    internal event Action<int, int, Edge>? ReturnOffered;
+    internal event Action<int, int, Edge, int>? ReturnOffered;
     internal event Action<int>? Declined;
     internal event Action<bool>? Changed;
     internal bool Active { get { lock (gate) return active != 0; } }
@@ -314,15 +318,17 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
         }
     }
 
-    internal void OfferReturn(int id, int offset, bool across = false)
+    internal void OfferReturn(int id, int offset, bool across = false, int routeId = 0)
     {
         lock (gate)
         {
             if (!controller && !closed && active == id && id > 0 && route != null &&
-                offset is >= 0 and <= 65535 && (!across || pairedRule))
+                offset is >= 0 and <= 65535 && (!across || pairedRule) &&
+                (SupportsDesk ? edgeRoutes.ById(routeId) != null : routeId == 0))
             {
-                Trace?.Record(HandoffStep.ReturnOffered, this, id, across ? route.Value.Side : route.Value.Reverse);
-                Queue(new(Op.ReturnEdge, id, across ? 1 : 0, offset));
+                Trace?.Record(HandoffStep.ReturnOffered, this, id,
+                    edgeRoutes.ById(routeId)?.Side ?? (across ? route.Value.Side : route.Value.Reverse));
+                Queue(new(Op.ReturnEdge, id, SupportsDesk ? routeId : across ? 1 : 0, offset));
             }
         }
     }
@@ -355,6 +361,9 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
             if (packet.Id <= 0) throw new InvalidDataException();
             switch (packet.Kind)
             {
+                case Op.Screens or Op.DeskPlan or Op.DeskAck:
+                    ReceiveDesk(packet, block);
+                    break;
                 case Op.EdgePlan or Op.EdgePairPlan or Op.EdgeReply:
                     ReceiveEdgePlan(packet);
                     break;
@@ -380,12 +389,17 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                         responseAt = Environment.TickCount64;
                     }
                     break;
-                case Op.Request when !controller && active == 0 && packet.Id > serial:
+                case Op.Request or Op.DeskRequest when !controller && active == 0 && packet.Id > serial:
                     serial = packet.Id;
-                    var requested = Crossing.Read(packet);
+                    var requested = packet.Kind == Op.DeskRequest ? ReadDeskRequest(packet) : Crossing.Read(packet);
+                    if (packet.Kind == Op.DeskRequest && requested == null)
+                    {
+                        Queue(new(Op.Decline, serial));
+                        break;
+                    }
                     long entering = Stopwatch.GetTimestamp();
                     if (video.Busy || requested is Crossing next &&
-                        (!AllowsEdge(next) || !input.Enter(next, edgeRoutes.At(next.Reverse))))
+                        (!AllowsEdge(next) || !input.Enter(next, edgeRoutes.At(next.Reverse, next.RouteId))))
                     {
                         Trace?.Record(HandoffStep.Declined, this, serial, requested?.Reverse ?? Edge.Off, entering);
                         Queue(new(Op.Decline, serial));
@@ -395,7 +409,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                     active = serial;
                     if (Trace?.Enabled == true && requested is Crossing landed)
                         Trace.Record(HandoffStep.Placed, this, active, landed.Reverse, entering,
-                            input is DesktopInput ? DesktopEdge.InsetAt(landed.Reverse, edgeRoutes.At(landed.Reverse)) : -1);
+                            input is DesktopInput ? DesktopEdge.InsetAt(landed.Reverse, edgeRoutes.At(landed.Reverse, landed.RouteId)) : -1);
                     Changed?.Invoke(true);
                     Queue(new(Op.Grant, active));
                     break;
@@ -417,10 +431,11 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                     break;
                 case Op.ReturnEdge when controller:
                     if (packet.Id != active) return;
-                    if (route is not Crossing passage || packet.X != 0 && (!pairedRule || packet.X != 1) ||
-                        packet.Y is < 0 or > 65535)
+                    if (route is not Crossing passage || packet.Y is < 0 or > 65535 ||
+                        (SupportsDesk ? edgeRoutes.ById(packet.X) == null : packet.X != 0 && (!pairedRule || packet.X != 1)))
                         throw new InvalidDataException();
-                    ReturnOffered?.Invoke(active, packet.Y, packet.X == 0 ? passage.Side : passage.Reverse);
+                    ReturnOffered?.Invoke(active, packet.Y, edgeRoutes.ById(packet.X)?.Side ??
+                        (packet.X == 0 ? passage.Side : passage.Reverse), SupportsDesk ? packet.X : 0);
                     break;
                 case Op.Release when !controller && packet.Id <= serial:
                     if (packet.Id != active) return;
@@ -454,6 +469,12 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                 data = new byte[packet.X];
                 await stream.ReadExactlyAsync(data, stop.Token);
             }
+            else if (packet.Kind is Op.Screens or Op.DeskPlan)
+            {
+                if (!SupportsDesk || packet.X is < 1 or > DeskBlock) throw new InvalidDataException();
+                data = new byte[packet.X];
+                await stream.ReadExactlyAsync(data, stop.Token);
+            }
             Receive(packet, data);
         }
     }
@@ -482,6 +503,12 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                 }
                 packet.Write(buffer.AsSpan(n));
                 n += Frame.Length;
+                if (packet.Body is { } body)
+                {
+                    body.CopyTo(buffer, n);
+                    n += body.Length;
+                    break;
+                }
             }
             if (n != 0)
             {

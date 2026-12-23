@@ -6,7 +6,8 @@ namespace Ultax;
 internal enum Edge { Off, Left, Right, Top, Bottom }
 
 // Side is the edge on computer A. Offset runs from top to bottom or left to right.
-internal readonly record struct Crossing(Edge Side, int Delay, int Offset, int Guard = 32, int From = 0, int To = 100)
+internal readonly record struct Crossing(Edge Side, int Delay, int Offset, int Guard = 32, int From = 0, int To = 100,
+    int RouteId = 0, int Revision = 0)
 {
     internal static bool ValidDelay(int delay) => delay is 0 or 50 or 100 or 200 or 350 or 500 or 750;
     internal static int EffectiveDelay(int delay, bool paired, bool modern) =>
@@ -23,7 +24,9 @@ internal readonly record struct Crossing(Edge Side, int Delay, int Offset, int G
 
     internal Frame Request(int id)
     {
-        if (!Valid) throw new ArgumentOutOfRangeException(nameof(Side));
+        if (!Valid || RouteId is < 0 or > 1024 || (RouteId != 0) != (Revision > 0))
+            throw new ArgumentOutOfRangeException(nameof(Side));
+        if (RouteId != 0) return new(Op.DeskRequest, id, Revision, (RouteId << 16) | Offset);
         return new Frame(Op.Request, id, (Guard << 20) | (Delay << 8) | (int)Side,
             (To << 24) | (From << 16) | Offset);
     }

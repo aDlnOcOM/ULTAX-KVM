@@ -573,7 +573,7 @@ public partial class MainWindow : Window
             }
             using var session = new Link(initiating, new DesktopInput(), NativeClip.GetClipboardSequenceNumber,
                 pair.SupportsEdgeMap, pair.SupportsPairs, pair.SupportsV8)
-                { Trace = handoffs, ControlPort = controlEndpoint.Port, MediaPorts = pair.SupportsPorts ? plan : null };
+                { SupportsDesk = pair.SupportsDesk, Trace = handoffs, ControlPort = controlEndpoint.Port, MediaPorts = pair.SupportsPorts ? plan : null };
             link = session;
             if (background) tray?.Notify("Доверенный ПК подключён · " + ProfileName);
             ConnectSound(session, pair, connected.Local.Address, connected.Remote.Address);
@@ -628,6 +628,8 @@ public partial class MainWindow : Window
         controlEndpoint = localEndpoint = null;
         var session = link;
         link = null;
+        deskDraft = null;
+        legacyEditor = false;
         ClearVideo();
         ClearAudio();
         StopSharing();
@@ -669,7 +671,7 @@ public partial class MainWindow : Window
             if (link != session || session.Video.Busy || DisplayPending) return;
             if (DesktopInput.ModifiersHeld()) { Footer.Text = "Отпустите клавиши и повторите переключение."; return; }
             var state = session.Edges;
-            var track = passage is Crossing path ? state.Routes.At(path.Side) : null;
+            var track = passage is Crossing path ? state.Routes.At(path.Side, path.RouteId) : null;
             var monitors = DesktopEdge.CurrentLayout(edgeMap.Screens)
                 ? edgeMap.Screens.ToArray() : DesktopEdge.Inventory();
             if (passage != null && session.MappedEdges &&
@@ -698,7 +700,8 @@ public partial class MainWindow : Window
                 if (passage is Crossing crossing)
                 {
                     var point = DesktopEdge.Read(track);
-                    if (!point.Valid || point.Distance(crossing.Side) >= (track?.Depth ?? 1)) return;
+                    if (!point.Valid || point.Distance(crossing.Side) >= (track?.Depth ?? 1) ||
+                        track?.Segment(point.Along(crossing.Side)) < 0) return;
                 }
             }
             var capture = new ControlWindow(session, peerName, speed, passage, monitors,
@@ -735,7 +738,8 @@ public partial class MainWindow : Window
 
     internal void PreviewPage(int page)
     {
-        if (page is 45 or 46)
+        if (page >= 47) PreviewDesk(page);
+        else if (page is 45 or 46)
         {
             PreviewPage(12);
             book.Items[selectedId] = Selected! with { Controller = false, LocalAddress = address, ProtectedPair = "preview" };
@@ -816,7 +820,7 @@ public partial class MainWindow : Window
         Section("1. Подготовьте второй ПК", "Запустите ULTAX KVM на обоих ПК в одной локальной сети. На втором ПК откройте «Подключение». Выберите «Принимать управление».");
         Section("2. Подключитесь с этого ПК", "Введите IP-адрес второго ПК. Сверьте все пять групп кода на двух экранах. Для входа без кода в будущем включите «Доверять этому ПК» на обеих сторонах. Подтвердите совпадение кода.");
         Section("3. Передайте ввод", $"Нажмите «Управлять ПК» или {Shortcut}. Для возврата нажмите {ReturnLabel}. Изображение остаётся на каждом ПК.");
-        Section("4. Включите переход через край", $"Откройте «Экраны» на обоих ПК. На каждом ПК с несколькими мониторами выберите один. На ПК A задайте сторону ПК B. Задержите курсор на зелёном участке края. Для возврата используйте встречный край или {ReturnLabel}.");
+        Section("4. Включите переход через край", $"На ПК A откройте «Экраны». Совместите края экранов двух ПК и нажмите «Применить карту». После подтверждения на обоих ПК стык станет зелёным. Для возврата подведите курсор к зелёному участку или нажмите {ReturnLabel}. Со старыми версиями выберите монитор на каждом ПК и сторону перехода на A.");
         Section("5. Настройте общий буфер", "На обоих ПК откройте «Буфер обмена». Обмен включён по умолчанию. Скопируйте текст, изображение или файлы. Дождитесь доставки и нажмите Ctrl + V.");
         Section("6. Объедините звук", "Откройте «Звук» на обоих ПК. На ПК с наушниками выберите их и нажмите «Слушать второй ПК». На другом ПК выберите выход приложения и нажмите «Передавать звук». Для звука нужен TCP-порт 24831.");
         Section("7. Покажите экран", $"Откройте «Трансляция» на обоих ПК. На ПК A выберите источник и нажмите «Начать показ». На ПК B выберите «В окне» или «На весь экран». Для возврата к KVM нажмите {Shortcut}. Для видео нужен TCP-порт 24832.");

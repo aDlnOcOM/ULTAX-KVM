@@ -27,6 +27,12 @@ internal sealed partial class Link
     // The peer only chooses the near or far exit. Both desktop paths are local.
     private bool AllowsEdge(Crossing crossing)
     {
+        if (SupportsDesk)
+        {
+            if (edgeRule is not Crossing settings || edgePeer != EdgeStatus.Ready || !crossing.Valid ||
+                edgeRoutes.At(controller ? crossing.Side : crossing.Reverse, crossing.RouteId) == null) return false;
+            return (crossing with { RouteId = 0, Side = settings.Side, Offset = 0 }) == settings;
+        }
         if (!mappedEdges) return edgeMap == EdgeMap.Empty ||
             (!controller || !edgeMap.HasPair) && edgeMap.Screens.Count == 1 && edgeMap.Selected != null;
         if (edgeRule is not Crossing rule || edgeRoutes.Status != EdgeStatus.Ready ||
@@ -39,7 +45,7 @@ internal sealed partial class Link
     {
         lock (gate)
         {
-            if (closed || route != null || !controller && rule != null ||
+            if (SupportsDesk || closed || route != null || !controller && rule != null ||
                 rule is { } value && (!value.Valid || value.Offset != 0)) return false;
             if (!mappedEdges) { edgeMap = map; return true; }
             // Never turn an unsupported two-sided plan into a different route.
@@ -69,7 +75,7 @@ internal sealed partial class Link
 
     private void ReceiveEdgePlan(Frame packet)
     {
-        if (!mappedEdges || packet.Kind == Op.EdgePairPlan && !SupportsPairs)
+        if (SupportsDesk || !mappedEdges || packet.Kind == Op.EdgePairPlan && !SupportsPairs)
             throw new InvalidDataException("Unexpected monitor map");
         if (!controller && packet.Kind is Op.EdgePlan or Op.EdgePairPlan)
         {

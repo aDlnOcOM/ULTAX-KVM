@@ -27,7 +27,7 @@ public partial class MainWindow
     private Settings Snapshot() => new(Speed: (int)Math.Round(speed * 100), Side: edge, Delay: edgeDelay,
         Guard: guardSize, From: zoneFrom, To: zoneTo, Exclusions: exclusions, Volume: volume, Resolution: resolution,
         VideoMbps: videoMbps, EdgeDisplay: edgePath, SecondDisplay: secondPath,
-        Clipboard: clipboardMode, MatchPointer: matchPointer, Bindings: bindings, OutputId: pinnedOutput);
+        Clipboard: clipboardMode, MatchPointer: matchPointer, Bindings: bindings, OutputId: pinnedOutput, Desk: savedDesk);
 
     private void LoadProfiles()
     {
@@ -67,6 +67,9 @@ public partial class MainWindow
         edge = opt.Side;
         edgePath = opt.EdgeDisplay;
         secondPath = opt.SecondDisplay;
+        savedDesk = opt.Desk;
+        deskDraft = null;
+        legacyEditor = false;
         ReloadEdgeMap();
         edgeDelay = opt.Delay;
         clipboardMode = opt.Clipboard;

@@ -8,6 +8,8 @@ namespace Ultax;
 
 public partial class MainWindow
 {
+    private DeskLayout? savedDesk;
+    private Crossing DeskRule => new(Edge.Right, edgeDelay, 0, guardSize, zoneFrom, zoneTo);
     private Edge edge;
     private EdgeMap edgeMap = EdgeMap.Empty;
     private string edgePath = "", secondPath = "";
@@ -15,7 +17,36 @@ public partial class MainWindow
         new(edge, EffectiveDelay, 0, guardSize, zoneFrom, zoneTo);
     private void ReloadEdgeMap()
     {
-        if (hwnd != 0) edgeMap = new(DesktopEdge.Inventory(), edgePath, secondPath);
+        if (hwnd == 0) return;
+        var screens = DesktopEdge.Inventory().OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+        bool changed = !edgeMap.Screens.SequenceEqual(screens);
+        edgeMap = new(screens, edgePath, secondPath);
+        if (link is { SupportsDesk: true } session)
+        {
+            var desk = session.Desk;
+            var known = controller ? desk.A : desk.B;
+            if (changed || known is { Length: > 0 } && screens.Length == known.Length &&
+                screens.Where((s, i) => ScreenInventory.Scale(s) != known[i].Scale).Any())
+                ReadScreens(session);
+        }
+    }
+    private int screenRead;
+    private async void ReadScreens(Link session)
+    {
+        int revision = ++screenRead;
+        var screens = edgeMap.Screens.ToArray();
+        var device = book.LocalId;
+        if (session.Desk.Complete) session.PublishScreens([], []);
+        ScreenSpec[] info;
+        try
+        {
+            info = await Task.Run(() => ScreenInventory.Read(screens, device, true)).WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        catch (TimeoutException) { info = ScreenInventory.Read(screens, device, false); }
+        if (link != session || revision != screenRead || session.IsClosed) return;
+        session.PublishScreens(screens, info);
+        RefreshEdgeTimer();
+        if (current is View.Edges or View.Home) Switch(current);
     }
     private int edgeDelay;
     private int EffectiveDelay => Crossing.EffectiveDelay(edgeDelay, edgeMap.HasPair, link?.SupportsV8 != false);
@@ -29,13 +60,13 @@ public partial class MainWindow
         {
             if (link != session) return;
             RefreshEdgeTimer();
-            if (current == View.Edges && controller) updateMapStatus?.Invoke();
+            if (current == View.Edges && controller && !session.SupportsDesk) updateMapStatus?.Invoke();
             else if (current is View.Edges or View.Home) Switch(current);
         });
-        session.ReturnOffered += (id, offset, side) => Dispatcher.InvokeAsync(() =>
+        session.ReturnOffered += (id, offset, side, routeId) => Dispatcher.InvokeAsync(() =>
         {
             if (link == session && control?.RequestId == id && session.Current.Id == id && DesktopEdge.Free)
-                control.ReturnAt(offset, side);
+                control.ReturnAt(offset, side, routeId);
         });
         session.Declined += id => Dispatcher.InvokeAsync(() =>
         {
@@ -43,6 +74,7 @@ public partial class MainWindow
             control.Close();
             Footer.Text = "Переход отклонён. Проверьте выбранные экраны и отпустите клавиши на втором ПК.";
         });
+        if (session.SupportsDesk) ReadScreens(session);
         RefreshEdgeTimer();
     }
 
@@ -53,6 +85,15 @@ public partial class MainWindow
         if (sendingDrag == null) CloseDropZone();
         gate.Reset();
         otherGate.Reset();
+        if (link is { SupportsDesk: true } desk)
+        {
+            if (!DisplayPending && controller) desk.ConfigureDesk(savedDesk, DeskRule, !paused);
+            var state = desk.Edges;
+            if (state.Routes.Mapped is { } tracks) foreach (var track in tracks) track.Gate.Reset();
+            watchEdge.IsEnabled = !desk.Video.Busy && !DisplayPending && state.Ready &&
+                (controller ? control == null && !paused : desk.Current.Route != null);
+            return;
+        }
         if (link != null && !DisplayPending)
             link.ConfigureEdges(edgeMap, controller ? LocalRule : null);
         watchEdge.IsEnabled = link != null && !link.Video.Busy && !DisplayPending && (controller
@@ -71,6 +112,23 @@ public partial class MainWindow
         var state = session.Edges;
         if (WatchDrag(session, state)) return;
         if (session.MappedEdges && !state.Ready) { gate.Reset(); otherGate.Reset(); return; }
+        if (state.Routes.Mapped is { } tracks && state.Rule is Crossing deskRule)
+        {
+            if (controller ? id != 0 : route == null) return;
+            var cursor = DesktopEdge.CursorState();
+            foreach (var exit in tracks)
+            {
+                var point = cursor is { Flags: 1 } c ? exit.Point(c.X, c.Y) : default;
+                int delay = Crossing.EffectiveDelay(deskRule.Delay, exit.Depth > 1, true);
+                if (exit.Gate.Sample(point, exit.Side, delay, now, mapped: exit) is not int pos) continue;
+                if (!DesktopEdge.Free) return;
+                if (!controller) OfferReturn(session, id, pos, exit.Side, routeId: exit.RouteId);
+                else if (BlockedByApp()) Footer.Text = "Переход отключён для активной программы.";
+                else _ = StartControl(deskRule with { Side = exit.Side, Offset = pos, RouteId = exit.RouteId });
+                return;
+            }
+            return;
+        }
         if (state.Paired && state.Rule is Crossing rule && state.Routes is { First: { } first, Second: { } second })
         {
             if (controller ? id != 0 : route == null) return;
@@ -113,7 +171,8 @@ public partial class MainWindow
 
     private void UpdateDiagram(bool receiving)
     {
-        var side = receiving ? Edge.Off : edge;
+        var side = link is { SupportsDesk: true } connected
+            ? connected.Edges.Track?.Side ?? Edge.Off : receiving ? Edge.Off : edge;
         bool swap = side == Edge.Left;
         bool vertical = side is Edge.Top or Edge.Bottom;
         int localRow = side == Edge.Top ? 1 : 0;
@@ -138,6 +197,8 @@ public partial class MainWindow
         EdgeLink.Visibility = !receiving || link?.MappedEdges == true ? Visibility.Visible : Visibility.Collapsed;
         var state = link?.Edges ?? default;
         EdgeLink.Content = paused ? "Переход на паузе" :
+            link?.SupportsDesk == true ? state.Ready ? "Карта активна" : "Настроить карту" :
+            link == null && savedDesk != null ? "Карта экранов" :
             link?.MappedEdges == true && state.Rule != null && !state.Ready ? "Проверить экраны" :
             receiving ? "Монитор приёма" : edgeMap.HasPair ? "Между экранами" :
             side == Edge.Off ? "Настроить переход" : $"{SideLabel(side)}  ·  {EffectiveDelay} мс";
@@ -165,6 +226,20 @@ public partial class MainWindow
 
     private void RenderEdges()
     {
+        if (link is { SupportsDesk: true } session)
+        {
+            RenderDesk(session);
+            return;
+        }
+        if (link == null)
+        {
+            if (savedDesk != null && !legacyEditor) { RenderDesk(null); return; }
+            var offline = legacyEditor ?
+                Section("Прежние версии", "Эти параметры действуют при подключении ПК без поддержки общей карты.") :
+                Section("Карта экранов", "Сначала подключите второй ПК. На карте появятся мониторы обоих компьютеров. Сохранённую карту можно изменять без подключения.");
+            OfflineControls(offline);
+            if (!legacyEditor) return;
+        }
         bool receiving = link is { Controller: false };
         bool mapFirst = receiving || edgeMap.Screens.Count != 1 || edgePath.Length > 0;
         if (mapFirst) RenderMonitorMap(receiving);

@@ -8,11 +8,12 @@ internal readonly record struct EdgeRange(int First, int Last)
     internal bool Contains(int pixel) => pixel >= First && pixel <= Last;
 }
 
-// All geometry stays on its owner. Only the relative position in the ordered
-// list of usable pixels crosses the network.
+// Local pixel intervals map to an offset within one identified seam.
 internal sealed class EdgeTrack(Display[] layout, Display monitor, Edge side, EdgeRange[] ranges, bool shared = false)
 {
     internal Display Monitor => monitor;
+    internal int RouteId { get; init; }
+    internal EdgeGate Gate { get; } = new();
     internal Edge Side => side;
     // Unlike an outside edge, Windows lets the cursor pass right through a seam.
     internal int Depth => shared ? 8 : 1;
@@ -166,7 +167,11 @@ internal sealed class EdgeMap(Display[] screens, string path, string secondPath 
     }
 }
 
-internal readonly record struct EdgeRoutes(EdgeStatus Status, EdgeTrack? First = null, EdgeTrack? Second = null)
+internal readonly record struct EdgeRoutes(EdgeStatus Status, EdgeTrack? First = null, EdgeTrack? Second = null,
+    EdgeTrack[]? Mapped = null)
 {
-    internal EdgeTrack? At(Edge side) => First?.Side == side ? First : Second?.Side == side ? Second : null;
+    internal EdgeTrack? ById(int id) => Mapped != null && id > 0 && id <= Mapped.Length ? Mapped[id - 1] : null;
+    internal EdgeTrack? At(Edge side, int id = 0) => id != 0 || Mapped != null ?
+        ById(id) is { } match && match.Side == side ? match : null :
+        First?.Side == side ? First : Second?.Side == side ? Second : null;
 }

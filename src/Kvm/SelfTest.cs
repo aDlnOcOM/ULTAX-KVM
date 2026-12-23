@@ -85,7 +85,7 @@ internal static partial class SelfTest
         var next = sender.Request(new Crossing(Edge.Top, 200, 30000));
         sender.Receive(new(Op.Grant, next));
         bool oldReturn = false;
-        sender.ReturnOffered += (_,_,_) => oldReturn = true;
+        sender.ReturnOffered += (_,_,_, _) => oldReturn = true;
         sender.Receive(new(Op.ReturnEdge, first, 0, 10000));
         Verify(!oldReturn && sender.Current.Id == next, "stale edge return ignored");
     }
@@ -100,7 +100,7 @@ internal static partial class SelfTest
             "busy receiver declines without losing the session");
         sink.AllowEdge = true;
         var returned = System.Threading.Channels.Channel.CreateUnbounded<(int, int)>();
-        source.ReturnOffered += (id, offset, _) => returned.Writer.TryWrite((id, offset));
+        source.ReturnOffered += (id, offset, _, _) => returned.Writer.TryWrite((id, offset));
         for (int i = 0; i < 100; i++)
         {
             var crossing = new Crossing((Edge)(1 + i % 4), 200, 3000 + i * 500);
@@ -148,7 +148,8 @@ internal static partial class SelfTest
             leftPair.SupportsEdgeMap == (version >= 6) && rightPair.SupportsEdgeMap == (version >= 6) &&
             leftPair.SupportsPairs == (version >= 7) && rightPair.SupportsPairs == (version >= 7) &&
             leftPair.SupportsV8 == (version >= 8) && rightPair.SupportsV8 == (version >= 8) &&
-            leftPair.SupportsPorts == (version >= 9) && rightPair.SupportsPorts == (version >= 9),
+            leftPair.SupportsPorts == (version >= 9) && rightPair.SupportsPorts == (version >= 9) &&
+            leftPair.SupportsDesk == (version >= 10) && rightPair.SupportsDesk == (version >= 10),
             $"control protocol {version} negotiated video and edge capabilities");
         if (version == 4) return;
         Verify(left.Result.Device == rightId && right.Result.Device == leftId, "paired device IDs");
@@ -241,6 +242,7 @@ internal static partial class SelfTest
     internal static async Task Run()
     {
         CheckProfiles();
+        CheckDesk();
         await CheckPorts();
         await CheckTrust();
         CheckAudio();

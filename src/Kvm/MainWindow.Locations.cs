@@ -64,8 +64,9 @@ public partial class MainWindow
     private void RenderProfiles()
     {
         bool idle = connecting == null && link == null;
+        var transition = savedDesk != null ? "Карта экранов" : "Переход " + SideLabel(edge).ToLowerInvariant();
         var top = Section(ProfileName + "  ·  Текущий профиль",
-            $"{Shortcut}    ·    Мышь {Math.Round(speed * 100)} %    ·    Переход {SideLabel(edge).ToLowerInvariant()}    ·    {edgeDelay} мс");
+            $"{Shortcut}    ·    Мышь {Math.Round(speed * 100)} %    ·    {transition}    ·    {edgeDelay} мс");
         var actions = Row(top);
         if (idle)
         {

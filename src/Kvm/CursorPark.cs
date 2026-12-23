@@ -98,9 +98,9 @@ public partial class MainWindow
 {
     private readonly CursorPark parkedCursor = new();
 
-    private void OfferReturn(Link session, int id, int offset, Edge side, bool across = false)
+    private void OfferReturn(Link session, int id, int offset, Edge side, bool across = false, int routeId = 0)
     {
         parkedCursor.Prepare(id, side);
-        session.OfferReturn(id, offset, across);
+        session.OfferReturn(id, offset, across, routeId);
     }
 }

@@ -61,13 +61,17 @@ internal static partial class SelfTest
         using var right = await Pairing.Authenticate(inbound, false, receiver, Accept, ct, expected: controller);
         using var left = await dial;
         Verify(tried.SequenceEqual([port, spare]) && left.Local.Address.Equals(ip) && left.Remote.Port == spare &&
-            left.Pair.SupportsPorts && right.SupportsPorts, "protocol 9 reaches a reserve after a nonresponsive listener and verifies both profile IDs");
+            left.Pair.SupportsPorts && right.SupportsPorts && left.Pair.SupportsDesk && right.SupportsDesk,
+            "protocol 10 reaches a reserve after a nonresponsive listener and verifies both profile IDs");
         using var reserved = Lan.Listen(ip, [0]);
         int audioSpare = Number(reserved), videoSpare = TestPort();
         reserved.Stop();
         var plan = new PortPlan(port, $"{spare}, {audioSpare}, {videoSpare}");
-        using var a = new Link(true, new FakeInput()) { MediaPorts = plan, ControlPort = spare };
-        using var b = new Link(false, new FakeInput()) { MediaPorts = plan, ControlPort = spare };
+        var sink = new FakeInput();
+        using var a = new Link(true, new FakeInput(), mappedEdges: true, edgePairs: true, desktop: true)
+            { MediaPorts = plan, ControlPort = spare, SupportsDesk = true };
+        using var b = new Link(false, sink, mappedEdges: true, edgePairs: true, desktop: true)
+            { MediaPorts = plan, ControlPort = spare, SupportsDesk = true };
         foreach (var side in new[] { a, b })
         {
             side.EnableAudio(true);
@@ -77,6 +81,7 @@ internal static partial class SelfTest
         var receive = b.Run(right.Stream, ct);
         try
         {
+            await CheckDeskNetwork(a, b, sink, ct);
             a.ChooseAudio(AudioMode.Listen);
             b.ChooseAudio(AudioMode.Send);
             await Until(() => a.Audio.Live && b.Audio.Live, ct);

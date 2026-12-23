@@ -80,7 +80,7 @@ internal static partial class SelfTest
         b.ConfigureEdges(new([first], ""), null);
         await Until(() => a.Edges.Ready && b.Edges.Ready, ct);
         var replies = Channel.CreateUnbounded<(int Id, int Position, Edge Side)>();
-        a.ReturnOffered += (id, pos, side) => replies.Writer.TryWrite((id, pos, side));
+        a.ReturnOffered += (id, pos, side, _) => replies.Writer.TryWrite((id, pos, side));
         for (int i = 0; i < 100; ++i)
         {
             bool fromFirst = (i & 1) == 0, across = (i & 2) != 0;

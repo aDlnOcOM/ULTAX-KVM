@@ -51,6 +51,7 @@ internal sealed partial class ControlWindow : Window
     internal int RequestId { get; private set; }
     internal bool FocusDenied { get; private set; }
     internal int ReturnOffset { get; private set; }
+    private int returnRoute;
     internal Edge ReturnSide { get; private set; }
     internal ControlWindow(Link session, string peer, double factor, Crossing? crossing,
         Display[]? monitors = null, Display? selected = null, bool matchPointer = true,
@@ -77,6 +78,7 @@ internal sealed partial class ControlWindow : Window
         {
             ReturnOffset = passage.Offset;
             ReturnSide = passage.Side;
+            returnRoute = passage.RouteId;
         }
         if (matchPointer && session.SupportsV8) pointer = new(selected);
         SourceInitialized += (_,_) =>
@@ -121,7 +123,8 @@ internal sealed partial class ControlWindow : Window
             bool placed = false;
             if (granted && crossing != null && !link.IsClosed)
             {
-                placed = DesktopEdge.Place(ReturnSide, ReturnOffset, link.Edges.Routes.At(ReturnSide));
+                var target = link.Edges.Routes.At(ReturnSide, returnRoute);
+                placed = (returnRoute == 0 || target != null) && DesktopEdge.Place(ReturnSide, ReturnOffset, target);
                 PlacementDenied = !placed;
             }
             pointer?.Restore(placed);
@@ -131,7 +134,7 @@ internal sealed partial class ControlWindow : Window
                     PointerUnavailable ? HandoffStep.PointerRestricted : PlacementDenied ? HandoffStep.PlacementDenied :
                     link.IsClosed ? HandoffStep.Disconnected : HandoffStep.Returned;
                 link.Trace.Record(step, link, RequestId, ReturnSide, inset: placed ?
-                    DesktopEdge.InsetAt(ReturnSide, link.Edges.Routes.At(ReturnSide)) : -1);
+                    DesktopEdge.InsetAt(ReturnSide, link.Edges.Routes.At(ReturnSide, returnRoute)) : -1);
             }
             if (granted && Mouse.OverrideCursor == Cursors.None) Mouse.OverrideCursor = previousCursor;
             foreach (var panel in companions)
@@ -162,9 +165,10 @@ internal sealed partial class ControlWindow : Window
         link.Trace?.Record(HandoffStep.Ready, link, RequestId, ReturnSide, Started);
     }
 
-    internal void ReturnAt(int offset, Edge side)
+    internal void ReturnAt(int offset, Edge side, int routeId = 0)
     {
         ReturnSide = side;
+        returnRoute = routeId;
         ReturnOffset = offset;
         Close();
     }

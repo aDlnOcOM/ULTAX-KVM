@@ -84,6 +84,10 @@ static BOOL CALLBACK collect(HMONITOR handle, HDC, LPRECT, LPARAM data)
         if (DisplayConfigGetDeviceInfo(&dest.header)) continue;
         wcscpy_s(screen.title, dest.monitorFriendlyDeviceName);
         wcscpy_s(screen.path, dest.monitorDevicePath);
+        // Bits 4 and 5 carry the clockwise quarter-turns of this display.
+        if (path.targetInfo.rotation >= DISPLAYCONFIG_ROTATION_IDENTITY &&
+            path.targetInfo.rotation <= DISPLAYCONFIG_ROTATION_ROTATE270)
+            screen.flags |= (static_cast<int>(path.targetInfo.rotation) - 1) << 4;
         if (isUltax(screen.path)) screen.flags |= 8;
         auto type = path.targetInfo.outputTechnology;
         if (type == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED ||

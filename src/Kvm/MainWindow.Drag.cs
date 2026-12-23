@@ -21,9 +21,9 @@ internal static class DragPacket
 
     internal static byte[] Pack(Crossing entry, byte[] files)
     {
-        if (!entry.Valid || files.Length > Link.BinaryLimit - 4) throw new InvalidDataException();
+        if (!entry.Valid || entry.RouteId is < 0 or > 1024 || files.Length > Link.BinaryLimit - 4) throw new InvalidDataException();
         byte[] body = new byte[files.Length + 4];
-        BinaryPrimitives.WriteInt32LittleEndian(body, ((int)entry.Side << 16) | entry.Offset);
+        BinaryPrimitives.WriteInt32LittleEndian(body, (entry.RouteId << 20) | ((int)entry.Side << 16) | entry.Offset);
         files.CopyTo(body, 4);
         return body;
     }
@@ -32,10 +32,13 @@ internal static class DragPacket
     {
         if (packet.Length < 8) throw new InvalidDataException();
         int point = BinaryPrimitives.ReadInt32LittleEndian(packet);
-        var side = (Edge)(point >> 16);
+        var side = (Edge)((point >> 16) & 15);
+        if ((point >>> 20) > 1024) throw new InvalidDataException();
         if (side is < Edge.Left or > Edge.Bottom) throw new InvalidDataException();
         return (side, point & 65535);
     }
+
+    internal static int Route(byte[] packet) => BinaryPrimitives.ReadInt32LittleEndian(packet) >>> 20;
 
     internal static byte[] Files(byte[] packet)
     {
@@ -174,10 +177,11 @@ public partial class MainWindow
             if (dropZone != null) CloseDropZone();
             return false;
         }
-        foreach (var track in new[] { state.Routes.First, state.Routes.Second })
+        var cursor = DesktopEdge.CursorState();
+        foreach (var track in state.Routes.Mapped ?? new[] { state.Routes.First, state.Routes.Second })
         {
             if (track == null) continue;
-            var point = DesktopEdge.Read(track);
+            var point = cursor is { Flags: 1 } c ? track.Point(c.X, c.Y) : default;
             if (!point.Valid || point.Distance(track.Side) > 128) continue;
             int part = track.Segment(point.Along(track.Side));
             if (part < 0) continue;
@@ -214,7 +218,7 @@ public partial class MainWindow
                 var point = DesktopEdge.Read(track);
                 if (!point.Valid || track.Offset(point.Along(track.Side)) is not int offset ||
                     session.Edges.Rule is not Crossing rule || !track.IsCurrent()) return;
-                var edge = rule with { Side = track.Side, Offset = offset };
+                var edge = rule with { Side = track.Side, Offset = offset, RouteId = track.RouteId };
                 int grant = controller ? session.Request(edge) : session.Current.Id;
                 if (grant == 0) return;
                 var drag = new OutboundDrag(session, edge, grant, track);
@@ -294,9 +298,10 @@ public partial class MainWindow
         {
             Edge.Right => Edge.Left, Edge.Left => Edge.Right, Edge.Bottom => Edge.Top, _ => Edge.Bottom
         };
-        var track = session.Edges.Routes.At(target);
+        int routeId = DragPacket.Route(item.Data!);
+        var track = session.Edges.Routes.At(target, routeId);
         if (track == null || !track.IsCurrent() ||
-            remote && (from.Side != side || from.Offset != offset) ||
+            remote && (from.Side != side || from.Offset != offset || from.RouteId != routeId) ||
             !remote && (control?.RequestId != session.Current.Id || !LeftHeld)) return false;
         var data = DragPacket.FileList(files);
         CloseDropZone();
@@ -325,7 +330,7 @@ public partial class MainWindow
         };
         try
         {
-            if (!remote) control!.ReturnAt(offset, target);
+            if (!remote) control!.ReturnAt(offset, target, routeId);
             QueryContinueDrag += Continue;
             wake.Start();
             return (DragDrop.DoDragDrop(this, data, DragDropEffects.Copy) & DragDropEffects.Copy) != 0;
