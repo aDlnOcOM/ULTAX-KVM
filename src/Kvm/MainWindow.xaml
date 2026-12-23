@@ -23,7 +23,7 @@
           <StackPanel Orientation="Horizontal" Margin="21,0,0,0">
             <Image Width="25" Source="{StaticResource Logo}"/>
             <TextBlock Margin="10,0,0,0" FontWeight="Bold" FontSize="16">ULTAX <Run Foreground="#BCC2CC" FontWeight="Medium">KVM</Run></TextBlock>
-            <TextBlock Margin="12,1,0,0" FontSize="12" Foreground="{StaticResource Muted}">v0.1.3-dev.5</TextBlock>
+            <TextBlock x:Name="BuildLabel" Margin="12,1,0,0" FontSize="12" Foreground="{StaticResource Muted}"/>
           </StackPanel>
         </DockPanel>
       </Border>

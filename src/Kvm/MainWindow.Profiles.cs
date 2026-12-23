@@ -53,6 +53,8 @@ public partial class MainWindow
 
     private void SelectProfile(Guid id)
     {
+        stopRecorder?.Invoke();
+        shortcutDraft = null;
         selectedId = book.Items.ContainsKey(id) ? id : Guid.Empty;
         var item = Selected;
         destination = item?.Address ?? "";

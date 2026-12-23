@@ -28,7 +28,7 @@ public partial class MainWindow
     private VideoRoute currentVideo;
     private Window? presentingBar, viewer;
     private Image? picture;
-    private VideoMode? selectedVideo;
+    private Action? updateVideoFormat;
     private string[] metricValues = ["—", "—", "—"];
     private TextBlock[] metricLabels = [];
 
@@ -198,6 +198,7 @@ public partial class MainWindow
             RefreshEdgeTimer();
             UpdateVideoBadge();
             if (current is View.Video or View.Home or View.Connection or View.Edges) Switch(current);
+            if (current == View.Video) Page.ScrollToTop();
             if (next.Busy && !controller && !next.Accepted)
             {
                 Footer.Text = "Запрос на показ экрана. Откройте «Трансляция».";
@@ -227,17 +228,25 @@ public partial class MainWindow
         var ct = session.VideoToken(route);
         int targetRate = videoMbps;
         var limit = liveLimit = session.Controller && session.SupportsAdaptive ? new VideoLimit() : null;
-        void FormatChanged(VideoState state) => Dispatcher.InvokeAsync(() =>
-        {
-            if (session != link || currentVideo != route || ct.IsCancellationRequested) return;
-            activeFormat = state;
-            selectedVideo = state.Mode;
-            if (videoReady && current == View.Video) Switch(current);
-        });
         var interval = new Stopwatch();
         int frames = 0;
         long bytes = 0;
         double totalMs = 0;
+        void FormatChanged(VideoState state)
+        {
+            interval.Reset();
+            frames = 0;
+            bytes = 0;
+            totalMs = 0;
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (session != link || currentVideo != route || ct.IsCancellationRequested) return;
+                activeFormat = state;
+                metricValues = ["—", "—", "—"];
+                foreach (var label in metricLabels) label.Text = "—";
+                updateVideoFormat?.Invoke();
+            });
+        }
         void Report(VideoSample sample)
         {
             if (!interval.IsRunning) { interval.Start(); return; }
@@ -412,7 +421,7 @@ public partial class MainWindow
         presentingBar = null;
         old?.Close();
         videoReady = false;
-        selectedVideo = null;
+        updateVideoFormat = null;
         activeFormat = null;
         liveLimit = null;
         metricLabels = [];
@@ -470,20 +479,27 @@ public partial class MainWindow
                 ? "На втором ПК откройте «Трансляция» и выберите режим просмотра. Запрос действует 90 секунд."
                 : "Выберите режим просмотра. Для выхода нажмите Esc. Ваш экран останется доступен только на этом ПК."
                 : $"Управление через KVM приостановлено. Для остановки показа на этом ПК нажмите {Shortcut}.");
-            string format = selectedVideo switch
-            {
-                VideoMode.Hardware => "H.264    ·    GPU отправителя    ·    до 30 кадров/с",
-                VideoMode.Software => "H.264    ·    CPU отправителя    ·    до 30 кадров/с",
-                VideoMode.Jpeg => "JPEG    ·    до 15 кадров/с",
-                _ => route.Accepted ? "Проверка кодека" : "Ожидание согласия"
-            };
-            var actual = activeFormat?.Size ?? route;
-            var line = Text($"{(controller ? chosenScreen?.Label + "    ·    " : "")}{actual.Width} × {actual.Height}    ·    {format}");
+            var line = Text("");
             line.Foreground = Paint.B("#F2C681");
             line.Margin = new(0,15,0,0);
             state.Children.Add(line);
-            if (activeFormat is { Explanation.Length: > 0 } change)
-                state.Children.Add(Text(change.Explanation));
+            var reason = Text("");
+            state.Children.Add(reason);
+            updateVideoFormat = () =>
+            {
+                string format = activeFormat?.Mode switch
+                {
+                    VideoMode.Hardware => "H.264    ·    GPU отправителя    ·    до 30 кадров/с",
+                    VideoMode.Software => "H.264    ·    CPU отправителя    ·    до 30 кадров/с",
+                    VideoMode.Jpeg => "JPEG    ·    до 15 кадров/с",
+                    _ => route.Accepted ? "Проверка кодека" : "Ожидание согласия"
+                };
+                var actual = activeFormat?.Size ?? route;
+                line.Text = $"{(controller ? chosenScreen?.Label + "    ·    " : "")}{actual.Width} × {actual.Height}    ·    {format}";
+                reason.Text = activeFormat?.Explanation ?? "";
+                reason.Visibility = reason.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            };
+            updateVideoFormat();
             var buttons = Row(state);
             if (!controller && !route.Accepted)
             {
@@ -586,6 +602,15 @@ public partial class MainWindow
         var card = Section("Предел на время показа",
             $"Авто — до {route.Width} × {route.Height}. При перегрузке качество может снизиться. Профиль сохранит исходный предел.");
         var row = Row(card);
+        void Highlight()
+        {
+            for (int i = 0; i < row.Children.Count; ++i)
+            {
+                var button = (Button)row.Children[i];
+                button.Style = (Style)FindResource(i == live.Step ? "Primary" : typeof(Button));
+                AutomationProperties.SetName(button, $"Предел показа, {button.Content}" + (i == live.Step ? ", выбрано" : ""));
+            }
+        }
         for (int i = 0; i < steps.Length; ++i)
         {
             int index = i;
@@ -594,11 +619,11 @@ public partial class MainWindow
             {
                 if (live != liveLimit) return;
                 live.Step = index;
-                Switch(View.Video);
+                Highlight();
             }, i == live.Step);
             option.Padding = new(11, 6, 11, 6);
-            AutomationProperties.SetName(option, $"Предел показа, {label}" + (i == live.Step ? ", выбрано" : ""));
         }
+        Highlight();
     }
 
     private void RenderVideoMetrics()
@@ -688,7 +713,6 @@ public partial class MainWindow
         {
             link.Receive(new(Op.VideoAccept, 1, 1920, 1080));
             videoReady = true;
-            selectedVideo = VideoMode.Hardware;
             activeFormat = new(link.Video with { Width = 1280, Height = 720 }, VideoMode.Hardware, VideoReason.Throughput);
             liveLimit = new();
             metricValues = ["29,6", "3,57", "12,6"];

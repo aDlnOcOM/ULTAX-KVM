@@ -56,6 +56,10 @@ public partial class MainWindow : Window
             new((id, mask, vk) => DesktopInput.RegisterHotKey(hwnd, id, mask, vk),
             id => DesktopInput.UnregisterHotKey(hwnd, id));
         InitializeComponent();
+        var assembly = typeof(MainWindow).Assembly;
+        var version = Attribute.GetCustomAttribute(assembly, typeof(System.Reflection.AssemblyInformationalVersionAttribute))
+            as System.Reflection.AssemblyInformationalVersionAttribute;
+        BuildLabel.Text = "v" + (version?.InformationalVersion.Split('+')[0] ?? assembly.GetName().Version!.ToString(3));
         Root.SizeChanged += (_, e) => AdaptLayout(e.NewSize);
         HomeNav.TabIndex = 0;
         ConnectNav.TabIndex = 1;
@@ -237,6 +241,9 @@ public partial class MainWindow : Window
 
     private void Switch(View next)
     {
+        stopRecorder?.Invoke();
+        if (next != View.Options) shortcutDraft = null;
+        bool preserveScroll = next == current && next is View.Options or View.Clipboard or View.Sound or View.Video;
         CloseMonitorLabels();
         updateMapStatus = null;
         current = next;
@@ -296,13 +303,15 @@ public partial class MainWindow : Window
         UpdateVideoBadge();
         soundMeter = null;
         soundStats = null;
+        updateVideoFormat = null;
+        metricLabels = [];
         clipFeedback = null;
         fileStatus = null;
         portInfo = null;
         if (next is View.Options or View.Edges) Footer.Text = "Профиль · " + ProfileName;
         selectedSide = selectedDelay = null;
         Body.Children.Clear();
-        Page.ScrollToTop();
+        if (!preserveScroll) Page.ScrollToTop();
         if (next == View.Connection) RenderConnection();
         if (next == View.Options) RenderOptions();
         if (next == View.Edges) RenderEdges();
@@ -820,10 +829,12 @@ public partial class MainWindow : Window
         Section("3. Передайте ввод", $"Нажмите «Управлять ПК» или {Shortcut}. Для возврата нажмите {ReturnLabel}. Изображение остаётся на каждом ПК.");
         Section("4. Включите переход через край", $"На ПК A откройте «Экраны». Совместите края экранов двух ПК и нажмите «Применить карту». После подтверждения на обоих ПК стык станет зелёным. Для возврата подведите курсор к зелёному участку или нажмите {ReturnLabel}. Со старыми версиями выберите монитор на каждом ПК и сторону перехода на A.");
         Section("5. Настройте общий буфер", "На обоих ПК откройте «Буфер обмена». Обмен включён по умолчанию. Для крупных файлов задайте лимит приёма. Перетащите файл к стыку и отпустите в области передачи. Перетащите готовую карточку в нужное окно. Вернуть скрытую карточку можно из трея.");
-        Section("6. Объедините звук", "Откройте «Звук» на обоих ПК. На ПК с наушниками выберите их и нажмите «Слушать второй ПК». На другом ПК выберите выход приложения и нажмите «Передавать звук». Для звука нужен TCP-порт 24831.");
-        Section("7. Покажите экран", $"Откройте «Трансляция» на обоих ПК. На ПК A выберите источник и нажмите «Начать показ». На ПК B выберите «В окне» или «На весь экран». Для возврата к KVM нажмите {Shortcut}. Для видео нужен TCP-порт 24832.");
+        Section("6. Объедините звук", "Откройте «Звук» на обоих ПК. На ПК с наушниками выберите их и нажмите «Слушать второй ПК». На другом ПК выберите выход приложения и нажмите «Передавать звук». По умолчанию передаётся звук текущего выхода Windows. Микрофон не используется.");
+        Section("7. Покажите экран", $"Откройте «Трансляция» на обоих ПК. На ПК A выберите источник, оставьте качество «Авто» или задайте предел до 4K. Нажмите «Начать показ». На ПК B выберите «В окне» или «На весь экран». Для возврата к KVM нажмите {Shortcut}. При перегрузке программа снизит качество. Предел можно изменить во время показа.");
         Section("8. Переключайте режимы", $"На ПК A назначьте источник для {ModeShortcut}. Нажмите сочетание и отпустите все клавиши. Подтвердите показ на ПК B. Повторное нажатие на ПК A завершит показ. При отключении ПК назначение сбрасывается.");
+        Section("Чувствительность мыши", "На ПК A откройте «Управление». У каждого экрана свой ползунок. Для сброса одного экрана нажмите «Сбросить» в его строке. Настройки сохраняются в выбранном профиле.");
+        Section("Работа в фоне", "Крестик скрывает окно в трей. Повторный запуск откроет его снова. Для полного выхода нажмите правой кнопкой на значок ULTAX KVM и выберите «Выйти».");
         Section("Профили и доступ", "Создайте отдельный профиль для каждой сети. Выберите «Активировать», чтобы начать подключение или приём. «Принимать в фоне» ожидает одного доверенного ПК. В профиле можно отозвать доверие.");
-        Section("Если соединения нет", $"Проверьте адрес и TCP-порт {CurrentPort} в частной сети. Сверьте резервные порты в обоих профилях. Для новой попытки запустите приём заново.");
+        Section("Если соединения нет", $"Проверьте адрес и TCP-порт {CurrentPort} в частной сети. Первые порты звука, видео и передачи файлов — {Pairing.AudioPort}, {Pairing.VideoPort} и {Pairing.FilePort}. Сверьте резервные порты в обоих профилях. Для новой попытки запустите приём заново.");
     }
 }

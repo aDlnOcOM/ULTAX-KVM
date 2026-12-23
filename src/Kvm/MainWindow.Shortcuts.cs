@@ -8,6 +8,8 @@ namespace Ultax;
 public partial class MainWindow
 {
     private Action<ShortcutKey>? activeRecorder;
+    private Action? stopRecorder;
+    private KeyBindings? shortcutDraft;
 
     private bool ApplyBindings(KeyBindings value)
     {
@@ -49,7 +51,8 @@ public partial class MainWindow
         Cell(Text("Клавиша или сочетание"), 0, 1);
 
         var defaults = KeyBindings.Default;
-        ShortcutKey[] values = [bindings.Input, bindings.Return, bindings.Show];
+        var initial = shortcutDraft ?? bindings;
+        ShortcutKey[] values = [initial.Input, initial.Return, initial.Show];
         ShortcutKey[] original = [defaults.Input, defaults.Return, defaults.Show];
         string[] actions = ["Переключить управление", "Вернуть ввод на ПК A", "Начать или остановить показ"];
         var buttons = new Button[actions.Length];
@@ -82,18 +85,27 @@ public partial class MainWindow
             special?.Dispose();
             special = null;
             activeRecorder = null;
+            stopRecorder = null;
             listeningRow = -1;
             PaintRows();
-            Notice("");
+            DraftNotice();
+        }
+
+        void DraftNotice() => Notice(!Draft().Distinct ? "Назначения совпадают. Измените одну из выделенных строк." :
+            Draft() != bindings ? "Нажмите «Сохранить», чтобы применить изменения." : "");
+
+        void DraftChanged()
+        {
+            shortcutDraft = Draft() == bindings ? null : Draft();
+            PaintRows();
+            DraftNotice();
         }
 
         void Update(int row, ShortcutKey value)
         {
             Stop();
             values[row] = value;
-            PaintRows();
-            Notice(!Draft().Distinct ? "Назначения совпадают. Измените одну из выделенных строк." :
-                Draft() != bindings ? "Нажмите «Сохранить», чтобы применить изменения." : "");
+            DraftChanged();
         }
 
         void Begin(int row)
@@ -127,6 +139,7 @@ public partial class MainWindow
                 return true;
             }
             activeRecorder = Capture;
+            stopRecorder = Stop;
             if (hwnd != 0)
             {
                 special = new(hwnd, SystemKey);
@@ -186,6 +199,7 @@ public partial class MainWindow
 
         for (int i = 0; i < actions.Length; ++i) AddAction(i);
         PaintRows();
+        DraftNotice();
         panel.Children.Add(Text("Возврат различает левую и правую клавиши, например LAlt и RAlt. " +
             "Для переключения и показа подходят обе стороны. Одиночная клавиша заменяет её обычное действие."));
         var controls = Row(panel);
@@ -196,6 +210,7 @@ public partial class MainWindow
             else if (!ApplyBindings(Draft())) Notice("Windows не разрешила сочетание. Прежние назначения сохранены.");
             else
             {
+                shortcutDraft = null;
                 Switch(View.Options);
                 SaveOptions();
             }
@@ -204,10 +219,14 @@ public partial class MainWindow
         {
             Stop();
             original.CopyTo(values, 0);
-            PaintRows();
-            Notice("Нажмите «Сохранить», чтобы применить стандартные назначения.");
+            DraftChanged();
         });
-        AddButton(controls, "Отменить", () => Switch(View.Options));
+        AddButton(controls, "Отменить", () =>
+        {
+            Stop();
+            shortcutDraft = null;
+            Switch(View.Options);
+        });
         panel.Children.Add(feedback);
     }
 }

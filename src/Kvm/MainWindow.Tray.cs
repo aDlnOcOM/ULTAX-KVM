@@ -46,6 +46,7 @@ public partial class MainWindow
             Footer.Text = "Не удалось создать значок в трее. Для выхода откройте «Управление».";
             return false;
         }
+        stopRecorder?.Invoke();
         Hide();
         if (!explainedTray)
         {

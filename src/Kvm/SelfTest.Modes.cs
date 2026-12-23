@@ -41,6 +41,22 @@ public partial class MainWindow
         Click((Button)card.Children.OfType<WrapPanel>().Single().Children[1]);
         if (Value(2) != "Ctrl + Alt + F9") throw new InvalidOperationException("Reset bindings");
         Console.WriteLine("PASS two-column WPF hotkey menu, single recording, reset one/all and cancellation");
+        Click(fields[1]);
+        window.activeRecorder!(new(27, 1, 1));
+        Click(fields[0]);
+        var beforeRefresh = window.activeRecorder!;
+        window.Switch(View.Options);
+        beforeRefresh(new(119));
+        card = (StackPanel)((Border)window.Body.Children[0]).Child;
+        fields = card.Children.OfType<Grid>().Single().Children.OfType<DockPanel>()
+            .Select(cell => (Button)cell.Children[1]).ToArray();
+        if (window.activeRecorder != null || Value(1) != "LAlt + Esc" || Value(0) != "Ctrl + Alt + F8" ||
+            window.Snapshot().Shortcuts != KeyBindings.Default)
+            throw new InvalidOperationException("Refresh lost or committed a draft");
+        Click((Button)card.Children.OfType<WrapPanel>().Single().Children[2]);
+        if (window.shortcutDraft != null || window.Snapshot().Shortcuts != KeyBindings.Default)
+            throw new InvalidOperationException("Shortcut cancellation");
+        Console.WriteLine("PASS monitor refresh preserves shortcut drafts and ends stale recording without changing the profile");
         var custom = new KeyBindings(new(75, 6), new(27, 1, 1), new(121));
         if (!window.ApplyBindings(custom) || window.hotkeys.HasInput ||
             window.ApplyBindings(custom with { Show = custom.Input }) ||

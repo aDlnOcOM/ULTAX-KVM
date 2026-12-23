@@ -133,9 +133,17 @@ public partial class MainWindow
             window.book.Defaults.VideoMbps != 32) throw new InvalidOperationException("Incorrect UHD offer");
         window.link.Dispose();
         window.PreviewPage(21);
+        var auto = Find("Авто");
         Click("256 × 144");
         if (window.liveLimit!.Step == 0 || window.book.Defaults.Resolution != 2160)
             throw new InvalidOperationException("Temporary limit altered profile");
+        window.activeFormat = new(new(1, 256, 144, true), VideoMode.Jpeg, VideoReason.Manual);
+        window.updateVideoFormat!();
+        var status = (StackPanel)((Border)window.Body.Children[0]).Child;
+        if (Find("Авто") != auto || !status.Children.OfType<TextBlock>().Any(t =>
+            t.Text.Contains("256 × 144") && t.Text.Contains("JPEG")))
+            throw new InvalidOperationException("Updating live quality replaced the controls or left stale format text");
+        Console.WriteLine("PASS live quality change updates the format without replacing focused controls");
         Click("Авто");
         if (window.liveLimit.Step != 0) throw new InvalidOperationException("Cannot restore Auto");
         window.link!.Dispose();

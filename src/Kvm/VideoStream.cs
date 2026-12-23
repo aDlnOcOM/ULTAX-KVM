@@ -142,7 +142,6 @@ internal static class VideoStream
             throw new InvalidDataException("Video size exceeds source or protocol.");
         var quality = new VideoQuality(route);
         var state = format.Configure(stream, quality, mbps, ct);
-        changed?.Invoke(state);
         // Keep the original raster across format changes. The test signal also
         // exercises the real downscaler instead of drawing a cheaper source.
         int width = display.Test ? route.Width : display.Width;
@@ -153,7 +152,6 @@ internal static class VideoStream
         void Reconfigure()
         {
             state = format.Configure(stream, quality, mbps, ct);
-            changed?.Invoke(state);
             repaint = true;
         }
         ct.ThrowIfCancellationRequested();
@@ -208,6 +206,8 @@ internal static class VideoStream
                         Reconfigure();
                         continue;
                     }
+                    // Only publish the new format once B has displayed its first frame.
+                    if (!started || repaint) changed?.Invoke(state);
                     repaint = false;
                     lastSent = timer.ElapsedMilliseconds;
                     double elapsed = Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds;
