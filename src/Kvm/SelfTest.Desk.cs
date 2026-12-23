@@ -26,6 +26,20 @@ internal static partial class SelfTest
             "4K to 1080p bottom alignment and pixel snap ignore Windows UI scaling");
         var left = model.Routes(Simulated(a), false, rule).First!;
         var right = model.Routes(Simulated(b), true, rule).First!;
+        var visit = new EdgeReturn(8, right, 405, 42, 1000);
+        var sample = right.Point(0, 405);
+        var offset = visit.Take(sample, 1000)!.Value;
+        visit.Busy(7, right.RouteId, offset, 1001);
+        visit.Busy(8, right.RouteId + 1, offset, 1001);
+        visit.Busy(8, right.RouteId, offset + 1, 1001);
+        Verify(!visit.Due(1100) && visit.Valid(8, right, sample, 42, 1100),
+            "only the original grant, seam and offered offset may request a retry");
+        visit.Busy(8, right.RouteId, offset, 1100);
+        Verify(visit.Take(sample, 1149) == null && visit.Take(sample, 1150) == offset &&
+            visit.Take(sample, 1199) == null && !visit.Valid(8, right, right.Point(4, 405), 42, 1150) &&
+            !visit.Valid(8, right, sample, 43, 1150) && !visit.Valid(8, right, sample, 42, 1601) &&
+            !visit.Valid(9, right, sample, 42, 1150) && !visit.Valid(8, left, sample, 42, 1150),
+            "retry is bounded to the same visit and cancelled by motion, focus, grant or layout changes");
         Verify(left.Offset(1079) == null && left.Offset(1080) == 0 && right.Offset(1079) == 65535 &&
             right.Landing(left.Offset(1485)!.Value) == (3, 405) &&
             left.Landing(right.Offset(405)!.Value) == (3836, 1485), "only the shared half transfers and returns on the same line");
@@ -73,6 +87,16 @@ internal static partial class SelfTest
             !ScreenSpec.ValidSet([a[0], a[0] with { Number = 3, X = 3840 }]) &&
             !ScreenSpec.ValidSet([a[0], b[0] with { Number = 2 }]) &&
             !ScreenSpec.ValidSet([a[0] with { Width = int.MaxValue }]), "invalid and ambiguous inventories rejected");
+        var withSize = a[0] with { MmWidth = 600, MmHeight = 340 };
+        var mapWithSize = DeskLayout.Create([withSize], [b[0] with { MmWidth = 530, MmHeight = 300 }]);
+        var fallback = mapWithSize.Restore([a[0] with { Number = 4, Scale = 175 }], b);
+        Verify(fallback is { Physical: true } && fallback.Panels[0].Screen is { Number: 4, Scale: 175, MmWidth: 600 } &&
+            mapWithSize.Matches(a, b, true) && !mapWithSize.Matches(a, b) && mapWithSize.Restore(a, b, false) == null,
+            "temporary WMI loss preserves dimensions only with compatible map validation");
+        Verify(mapWithSize.Restore([a[0] with { Token = 11 }], b) == null &&
+            mapWithSize.Restore([a[0] with { Width = 2560 }], b) == null &&
+            mapWithSize.Restore([withSize with { MmWidth = 610 }], b) == null,
+            "saved dimensions cannot mask an actual replacement, resolution or measurement change");
         var location = Guid.NewGuid();
         var profiles = new Profiles();
         profiles.Items[location] = new("Studio", new Settings(Desk: measured), "192.168.0.8");
@@ -103,6 +127,10 @@ internal static partial class SelfTest
         Verify(source.Edges.Ready && source.Request(first) == 0 && source.Request(rule) == 0 &&
             source.Request(source.Edges.Rule!.Value with { RouteId = 44 }) == 0,
             "old dwell, unnumbered and out-of-range routes cannot get a grant");
+        int manualId = source.Request();
+        source.Receive(new(Op.Grant, manualId));
+        Verify(source.Active && !source.CanReturnViaMap, "old peer keeps manual control without a mapped return");
+        source.Return();
         using var sink = new Link(false, new FakeInput(), mappedEdges: true) { SupportsDesk = true };
         sink.PublishScreens(Simulated(b), b);
         var announced = Link.DeskFrame(Op.Screens, 1, a);
@@ -142,9 +170,31 @@ internal static partial class SelfTest
             "TLS return through the far edge selects A2 instead of A1");
         a.Return();
         await Until(() => !b.Active, ct);
+        var retry = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var offered = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        b.ReturnDeferred += (id, routeId, offset) => retry.TrySetResult(routeId);
+        a.ReturnOffered += (id, pos, side, index) =>
+        {
+            if (pos == 101) a.DeferReturn(id, index, pos);
+            else offered.TrySetResult(index);
+        };
+        sink.LastEntry = null;
+        int manual = await a.RequestControl(null, 0).WaitAsync(ct);
+        Verify(manual > grant && b.Current.Route == null && sink.LastEntry == null && a.CanReturnViaMap && b.CanReturnViaMap,
+            "TLS manual entry keeps cursor position and binds the confirmed return map on both PCs");
+        b.OfferReturn(manual, 101, routeId: 2);
+        Verify(await retry.Task.WaitAsync(ct) == 2 && a.Active && b.Active, "busy control surface defers only the selected seam");
+        b.OfferReturn(manual, 102, routeId: 2);
+        Verify(await offered.Task.WaitAsync(ct) == 2, "manual takeover can return through another monitor");
+        a.Return();
+        await Until(() => !b.Active, ct);
         a.ConfigureDesk(map, rule, false);
         await Until(() => b.Desk.Plan is { Enabled: false } && a.Edges.Peer == EdgeStatus.Off, ct);
         Verify(!a.Edges.Ready && !b.Edges.Ready, "pause disables automatic crossings on both PCs");
+        int paused = await a.RequestControl(null, 0).WaitAsync(ct);
+        Verify(paused > 0 && !a.CanReturnViaMap && !b.CanReturnViaMap, "paused map still permits explicit hotkey control only");
+        a.Return();
+        await Until(() => !b.Active, ct);
         a.ConfigureDesk(map, rule, true);
         await Until(() => a.Edges.Ready, ct);
         ScreenSpec[] changed = [peer[0] with { Token = 16 }];
@@ -158,6 +208,28 @@ internal static partial class SelfTest
         a.ConfigureDesk(map, rule, true);
         await Until(() => a.Edges.Ready, ct);
         Verify(b.Edges.Ready && a.Edges.Routes.ById(2)!.Monitor.X == 0, "matching display identities restore the map");
+        var edge = a.Edges.Rule!.Value with { RouteId = 1, Offset = 30000 };
+        int beforeScale = await a.RequestControl(edge, 0).WaitAsync(ct);
+        a.Send(Op.Button, 0, 1);
+        await Until(() => sink.Down, ct);
+        b.PublishScreens(Simulated(peer), [peer[0] with { Scale = 125 }]);
+        await Until(() => !a.Active && a.Desk.B?[0].Scale == 125, ct);
+        Verify(!sink.Down && !b.Active && !a.IsClosed && !b.IsClosed && !a.Edges.Ready,
+            "DPI change releases the held button, deactivates the old route and preserves TLS");
+        a.ConfigureDesk(map, rule, true);
+        await Until(() => a.Edges.Ready && b.Edges.Ready, ct);
+        int afterScale = await a.RequestControl(null, 0).WaitAsync(ct);
+        Verify(afterScale > beforeScale && b.CanReturnViaMap, "same TLS session accepts a fresh grant after remapping");
+        a.Return();
+        await Until(() => !b.Active, ct);
+        var measuredMap = DeskLayout.Create(
+            local.Select(s => s with { MmWidth = 530, MmHeight = 300 }).ToArray(),
+            [peer[0] with { MmWidth = 710, MmHeight = 400 }]);
+        a.ConfigureDesk(measuredMap, rule, true);
+        await Until(() => a.Edges.Ready && b.Edges.Ready, ct);
+        Verify(b.Desk.Plan?.Map?.Physical == true, "both TLS peers confirm the same physical layout during WMI loss");
+        a.ConfigureDesk(map, rule, true);
+        await Until(() => a.Edges.Ready && b.Edges.Ready, ct);
     }
 }
 

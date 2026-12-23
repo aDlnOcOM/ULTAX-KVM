@@ -103,8 +103,10 @@ internal sealed partial class ControlWindow : Window
                 if (!closing) Close();
                 return;
             }
-            if (crossing != null && !DesktopEdge.Free || DesktopInput.UltaxWatchMouse(hwnd) == 0)
+            bool busy = crossing != null && !DesktopEdge.Free;
+            if (busy || DesktopInput.UltaxWatchMouse(hwnd) == 0)
             {
+                link.Trace?.Record(busy ? HandoffStep.InputBusy : HandoffStep.MouseUnavailable, link, existingGrant, ReturnSide);
                 Close();
                 return;
             }
@@ -112,17 +114,23 @@ internal sealed partial class ControlWindow : Window
             RequestId = existingGrant;
             Granted();
         };
-        Deactivated += (_,_) => { if (IsVisible && !closing) Close(); };
+        Deactivated += (_,_) =>
+        {
+            if (!IsVisible || closing) return;
+            link.Trace?.Record(HandoffStep.FocusChanged, link, existingGrant, ReturnSide);
+            Close();
+        };
         Closing += (_,_) =>
         {
             closing = true;
             systemKeys?.Dispose();
             DesktopInput.UltaxWatchMouse(0);
-            link.Return();
+            bool ownsGrant = existingGrant != 0 && link.Current.Id == existingGrant;
+            if (ownsGrant) link.Return();
             // Land while the old cursor is still hidden. Do not visit the
             // original edge first, especially when returning to another display.
             bool placed = false;
-            if (granted && crossing != null && !link.IsClosed)
+            if (ownsGrant && granted && (crossing != null || returnRoute > 0) && !link.IsClosed)
             {
                 var target = link.Edges.Routes.At(ReturnSide, returnRoute);
                 placed = (returnRoute == 0 || target != null) && DesktopEdge.Place(ReturnSide, ReturnOffset, target);
@@ -134,7 +142,7 @@ internal sealed partial class ControlWindow : Window
                 var step = LayoutDenied ? HandoffStep.LayoutDenied : FocusDenied ? HandoffStep.FocusDenied :
                     PointerUnavailable ? HandoffStep.PointerRestricted : PlacementDenied ? HandoffStep.PlacementDenied :
                     link.IsClosed ? HandoffStep.Disconnected : HandoffStep.Returned;
-                link.Trace.Record(step, link, RequestId, ReturnSide, inset: placed ?
+                link.Trace.Record(step, link, existingGrant, ReturnSide, inset: placed ?
                     DesktopEdge.InsetAt(ReturnSide, link.Edges.Routes.At(ReturnSide, returnRoute)) : -1);
             }
             if (granted && Mouse.OverrideCursor == Cursors.None) Mouse.OverrideCursor = previousCursor;

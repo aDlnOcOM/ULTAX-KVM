@@ -35,9 +35,10 @@ public partial class MainWindow
         var a = state.A!;
         var b = state.B!;
         bool edit = owner && session?.Active != true && !DisplayPending && session?.Video.Busy != true;
-        bool changed = owner && savedDesk != null && savedDesk.Restore(a, b) == null;
+        bool allowSavedSize = session?.SupportsMappedReturn == true;
+        bool changed = owner && savedDesk != null && savedDesk.Restore(a, b, allowSavedSize) == null;
         var applied = session == null ? savedDesk : state.Plan?.Map;
-        var draft = owner && deskDraft?.Matches(a, b) == true ? deskDraft : null;
+        var draft = owner && deskDraft?.Matches(a, b, allowSavedSize) == true ? deskDraft : null;
         var initial = draft ?? applied ?? DeskLayout.Create(a, b, edge);
         var rule = owner ? DeskRule : state.Plan?.Rule(state.Revision) ?? DeskRule;
         var panel = Section("Карта экранов", session == null

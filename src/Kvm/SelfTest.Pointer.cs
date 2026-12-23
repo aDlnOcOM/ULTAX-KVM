@@ -92,6 +92,9 @@ internal static partial class SelfTest
         link.Receive(new(Op.Grant, current));
         Verify(link.Current.Id == current && log.Count == 2 && log.Report().Contains($",Confirmed,A,{current},Right,"),
             "trace ties confirmation to the correct grant");
+        Verify(log.Report().Contains($",{link.SessionId:N},0,-1,0") &&
+            log.Report().Split('\n', StringSplitOptions.RemoveEmptyEntries).All(row => row.Split(',').Length == 12),
+            "handoff CSV adds session, revision, heartbeat age and operation without changing existing columns");
         link.Return();
         for (int i = 0; i <= HandoffTrace.Capacity; ++i)
             log.Record(HandoffStep.Ready, link, i, Edge.Bottom);

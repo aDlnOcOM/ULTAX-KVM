@@ -50,6 +50,27 @@ internal static partial class SelfTest
         }
         ParcelJob Start(Link sender, int route) => sender.BeginParcel(sender.Edges.Routes.ById(route)!,
             sender.Desk.Revision, 19999, sender.Access) ?? throw new InvalidOperationException("No file route");
+        async Task ReturnAfterFile(int grant, int route, string scenario)
+        {
+            var returned = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnReturn(int id, int offset, Edge side, int exit)
+            {
+                if (id == grant && offset == 19999) returned.TrySetResult(exit);
+            }
+            a.ReturnOffered += OnReturn;
+            try
+            {
+                b.OfferReturn(grant, 19999, routeId: route);
+                Verify(await returned.Task.WaitAsync(TimeSpan.FromSeconds(3), ct) == route,
+                    $"TLS mapped exit after {scenario} on a manual grant");
+            }
+            finally
+            {
+                a.ReturnOffered -= OnReturn;
+                a.Return();
+            }
+            await Until(() => !b.Active, ct);
+        }
         async Task<(ParcelResult Sent, ParcelResult Received)> Exchange(bool reverse, FileSource[] files,
             int cancelPercent = 0, bool slow = false, bool interrupt = false)
         {
@@ -106,7 +127,9 @@ internal static partial class SelfTest
             b.SetInboxLimit(8192);
             foreach (int percent in new[] { 10, 90 })
             {
+                int id = await a.RequestControl(null, 0).WaitAsync(ct);
                 var cancelled = await Exchange(false, [original], percent);
+                await ReturnAfterFile(id, 1, $"cancellation at {percent}%");
                 Verify(cancelled.Received.Error == ParcelError.Cancelled && cancelled.Sent.Error != ParcelError.None &&
                     !Directory.EnumerateFileSystemEntries(folder).Any(), $"cancel at {percent}% removes only unfinished copies");
             }
@@ -124,9 +147,8 @@ internal static partial class SelfTest
                 int count = input.Count;
                 a.Send(Op.PixelMove, 5, 9);
                 await Until(() => input.Count > count, ct);
-                a.Return();
-                await Until(() => !b.Active, ct);
                 var result = await transfer;
+                await ReturnAfterFile(grant, reverse ? 2 : 1, reverse ? "B to A2 copy" : "A1 to B copy");
                 var restored = new FileInbox(folder).List().Single();
                 var batch = result.Received.Batch!;
                 Verify(grant > 0 && result.Sent.Error == ParcelError.None && batch.Paths.Length == 3 &&

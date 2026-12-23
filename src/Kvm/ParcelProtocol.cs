@@ -55,6 +55,7 @@ internal sealed partial class Link
             var hello = new Frame(Op.ParcelOffer, id, revision, (track.RouteId << 16) | offset);
             var job = new ParcelJob(hello, track, true, 0);
             parcel = job;
+            Trace?.Record(HandoffStep.FileStarted, this, active, track.Side, operation: id);
             RenewEndpoint(ref parcelEndpoint, true);
             Queue(hello);
             return job;
@@ -66,6 +67,9 @@ internal sealed partial class Link
         lock (gate)
         {
             if (parcel != job) return;
+            Trace?.Record(reason == ParcelError.None ? HandoffStep.FileEnded :
+                reason == ParcelError.Cancelled ? HandoffStep.FileCancelled : HandoffStep.FileFailed,
+                this, active, job.Track.Side, operation: job.Hello.Id);
             parcel = null;
             RenewEndpoint(ref parcelEndpoint, false);
             if (reason == ParcelError.None) return;
@@ -96,6 +100,7 @@ internal sealed partial class Link
             return;
         }
         parcel = new(frame, track!, false, inboxLimit);
+        Trace?.Record(HandoffStep.FileStarted, this, active, track!.Side, operation: frame.Id);
         RenewEndpoint(ref parcelEndpoint, true);
         ParcelOffered!.Invoke(parcel);
     }

@@ -21,6 +21,7 @@ internal sealed partial class Link
     private ScreenSpec[]? localScreens, peerScreens;
     private Display[] localDisplays = [];
     private DeskProposal? proposal;
+    private int revokedByDisplayChange;
 
     internal DeskState Desk
     {
@@ -36,6 +37,27 @@ internal sealed partial class Link
         byte[] body = JsonSerializer.SerializeToUtf8Bytes(value);
         if (body.Length > DeskBlock) throw new InvalidDataException("Oversized display message");
         return new(kind, revision, body.Length, Body: body);
+    }
+
+    // A changed inventory is an ordered barrier on protocol 13. Release input
+    // immediately. Keep TLS and independent file/audio channels alive.
+    private bool StopForInventory()
+    {
+        if (!SupportsMappedReturn)
+        {
+            if (route != null) Dispose();
+            return !closed;
+        }
+        if (controller) Return();
+        else if (active != 0)
+        {
+            revokedByDisplayChange = active;
+            active = manualRevision = 0;
+            route = null;
+            input.Release();
+            Changed?.Invoke(false);
+        }
+        return !closed;
     }
 
     private void InvalidateDesk()
@@ -54,7 +76,8 @@ internal sealed partial class Link
             if (screens.Length > 0 && (screens.Length != displays.Length || !ScreenSpec.ValidSet(screens)))
                 throw new InvalidDataException("Invalid local inventory");
             if (localScreens != null && localScreens.SequenceEqual(screens) && localDisplays.SequenceEqual(displays)) return;
-            if (route != null) { Dispose(); return; }
+            Trace?.Record(HandoffStep.InventoryChanged, this, active, route?.Side ?? Edge.Off);
+            if (!StopForInventory()) return;
             localDisplays = displays;
             localScreens = screens;
             receivedSpeeds.Clear();
@@ -69,7 +92,7 @@ internal sealed partial class Link
         lock (gate)
         {
             if (!controller || !SupportsDesk || closed || route != null || localScreens == null || peerScreens == null) return;
-            var map = preset?.Restore(localScreens, peerScreens);
+            var map = preset?.Restore(localScreens, peerScreens, SupportsMappedReturn);
             if (map != null && proposal?.Map is { } current && current.Panels.SequenceEqual(map.Panels))
                 map = current;
             var plan = new DeskProposal(localVersion, peerVersion, map, map != null && enabled,
@@ -109,7 +132,8 @@ internal sealed partial class Link
                 var screens = JsonSerializer.Deserialize<ScreenSpec[]>(block);
                 if (screens == null || screens.Length != 0 && !ScreenSpec.ValidSet(screens))
                     throw new InvalidDataException("Invalid display inventory");
-                if (route != null) { Dispose(); return; }
+                Trace?.Record(HandoffStep.InventoryChanged, this, active, route?.Side ?? Edge.Off);
+                if (!StopForInventory()) return;
                 peerVersion = packet.Id;
                 peerScreens = screens;
                 InvalidateDesk();
@@ -123,7 +147,7 @@ internal sealed partial class Link
                 if (plan.B < localVersion || plan.A < peerVersion) return;
                 if (plan.A != peerVersion || plan.B != localVersion || localScreens == null || peerScreens == null ||
                     !plan.Rule(packet.Id).Valid || plan.Enabled && plan.Map == null ||
-                    plan.Map != null && (!plan.Map.Valid || !plan.Map.Matches(peerScreens, localScreens)))
+                    plan.Map != null && (!plan.Map.Valid || !plan.Map.Matches(peerScreens, localScreens, SupportsMappedReturn)))
                     throw new InvalidDataException("Layout does not match inventory");
                 edgeRevision = packet.Id;
                 ApplyDesk(plan, packet.Id);

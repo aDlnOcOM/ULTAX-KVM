@@ -62,7 +62,11 @@ internal static partial class SelfTest
         using var left = await dial;
         Verify(tried.SequenceEqual([port, spare]) && left.Local.Address.Equals(ip) && left.Remote.Port == spare &&
             left.Pair.SupportsPorts && right.SupportsPorts && left.Pair.SupportsDesk && right.SupportsDesk,
-            "protocol 12 reaches a reserve and verifies both profile IDs");
+            "current protocol reaches a reserve and verifies both profile IDs");
+        Verify(left.Pair.SupportsMappedReturn && right.SupportsMappedReturn &&
+            left.Pair.SessionId != Guid.Empty && left.Pair.SessionId == right.SessionId &&
+            left.Pair.SessionId != controller && left.Pair.SessionId != receiver,
+            "protocol 13 negotiates manual return and a shared diagnostic ID unrelated to device IDs");
         Verify(left.Pair.SupportsAdaptive && right.SupportsAdaptive, "both peers negotiate variable video and monitor speeds");
         Verify(left.Pair.SupportsFiles && right.SupportsFiles, "both peers agree on streamed file cards");
         using var reserved = Lan.Listen(ip, [0]);
@@ -71,9 +75,11 @@ internal static partial class SelfTest
         var plan = new PortPlan(port, $"{spare}, {audioSpare}, {videoSpare}");
         var sink = new FakeInput();
         using var a = new Link(true, new FakeInput(), mappedEdges: true, edgePairs: true, desktop: true)
-            { MediaPorts = plan, ControlPort = spare, SupportsDesk = true, SupportsFiles = true, SupportsAdaptive = true };
+            { MediaPorts = plan, ControlPort = spare, SupportsDesk = true, SupportsFiles = true, SupportsAdaptive = true,
+                SupportsMappedReturn = left.Pair.SupportsMappedReturn, SessionId = left.Pair.SessionId };
         using var b = new Link(false, sink, mappedEdges: true, edgePairs: true, desktop: true)
-            { MediaPorts = plan, ControlPort = spare, SupportsDesk = true, SupportsFiles = true, SupportsAdaptive = true };
+            { MediaPorts = plan, ControlPort = spare, SupportsDesk = true, SupportsFiles = true, SupportsAdaptive = true,
+                SupportsMappedReturn = right.SupportsMappedReturn, SessionId = right.SessionId };
         foreach (var side in new[] { a, b })
         {
             side.EnableAudio(true);

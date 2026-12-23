@@ -96,6 +96,8 @@ public partial class MainWindow : Window
             RefreshKey();
         };
         StateChanged += (_,_) => Root.Margin = WindowState == WindowState.Maximized ? new Thickness(6) : new Thickness(0);
+        StateChanged += (_,_) => RecordWindowState();
+        IsVisibleChanged += (_,_) => RecordWindowState();
         check.Tick += (_,_) =>
         {
             RefreshTray();
@@ -150,10 +152,17 @@ public partial class MainWindow : Window
     {
         if (exiting) return;
         parkedCursor.Clear();
-        if (link?.Current.Route != null || control != null)
+        if (link is { } connected)
+            handoffs.Record(HandoffStep.InventoryChanged, connected, connected.Current.Id, Edge.Off);
+        if (link?.SupportsMappedReturn != true && (link?.Current.Route != null || control != null))
             Cancel("Конфигурация экрана изменилась. Подключитесь заново.");
         else
         {
+            if (control != null)
+            {
+                link?.Return();
+                control.Close();
+            }
             VideoDisplaysChanged();
             ReloadEdgeMap();
             RefreshEdgeTimer();
@@ -383,6 +392,8 @@ public partial class MainWindow : Window
                 RenderActivePorts();
             }
             var buttons = Row(box);
+            if (controller && link.SupportsDesk && !link.SupportsMappedReturn)
+                box.Children.Add(Text("Чтобы возвращать мышь через край после ручного входа, обновите оба ПК до 0.1.4."));
             if (link.Video.Busy || DisplayPending) AddButton(buttons, "К трансляции", () => Switch(View.Video), true);
             else if (controller) AddButton(buttons, "Управлять ПК", () => _ = StartControl(), true);
             AddButton(buttons, "Буфер обмена", () => Switch(View.Clipboard));
@@ -574,9 +585,10 @@ public partial class MainWindow : Window
             using var session = new Link(initiating, new DesktopInput(), NativeClip.GetClipboardSequenceNumber,
                 pair.SupportsEdgeMap, pair.SupportsPairs, pair.SupportsV8)
                 { SupportsDesk = pair.SupportsDesk, SupportsFiles = pair.SupportsFiles,
-                    SupportsAdaptive = pair.SupportsAdaptive, Trace = handoffs,
-                    ControlPort = controlEndpoint.Port, MediaPorts = pair.SupportsPorts ? plan : null };
+                    SupportsAdaptive = pair.SupportsAdaptive, SupportsMappedReturn = pair.SupportsMappedReturn, Trace = handoffs,
+                    SessionId = pair.SessionId, ControlPort = controlEndpoint.Port, MediaPorts = pair.SupportsPorts ? plan : null };
             link = session;
+            RecordWindowState();
             if (background) tray?.Notify("Доверенный ПК подключён · " + ProfileName);
             ConnectSound(session, pair, connected.Local.Address, connected.Remote.Address);
             ConnectVideo(session, pair, connected.Local.Address, connected.Remote.Address);
@@ -586,6 +598,7 @@ public partial class MainWindow : Window
             session.Changed += on => Dispatcher.InvokeAsync(() =>
             {
                 if (link != session || session.Active != on) return;
+                if (initiating && !on) control?.Close();
                 if (!initiating) parkedCursor.OnGrantChanged(session, on);
                 Title = on ? "ULTAX KVM  ·  " + (initiating ? "Управление " : "Ввод от ") + peerName : "ULTAX KVM";
                 RefreshEdgeTimer();
@@ -670,10 +683,19 @@ public partial class MainWindow : Window
         try
         {
             CloseMonitorLabels();
-            if (passage != null && !DesktopEdge.Free) return;
+            if (passage is { } origin && !DesktopEdge.Free)
+            {
+                handoffs.Record(HandoffStep.InputBusy, session, existingGrant, origin.Side);
+                return;
+            }
             for (int i = 0; i < 30 && DesktopInput.ModifiersHeld(); ++i) await Task.Delay(40);
             if (link != session || session.Video.Busy || DisplayPending) return;
-            if (DesktopInput.ModifiersHeld()) { Footer.Text = "Отпустите клавиши и повторите переключение."; return; }
+            if (DesktopInput.ModifiersHeld())
+            {
+                handoffs.Record(HandoffStep.InputBusy, session, existingGrant, passage?.Side ?? Edge.Off);
+                Footer.Text = "Отпустите клавиши и повторите переключение.";
+                return;
+            }
             var state = session.Edges;
             var track = passage is Crossing path ? state.Routes.At(path.Side, path.RouteId) : null;
             var monitors = DesktopEdge.CurrentLayout(edgeMap.Screens)
@@ -681,6 +703,7 @@ public partial class MainWindow : Window
             if (passage != null && session.MappedEdges &&
                 (track == null || !session.Edges.Ready || !track.Matches(monitors)))
             {
+                handoffs.Record(HandoffStep.StaleMap, session, existingGrant, passage.Value.Side);
                 ReloadEdgeMap();
                 RefreshEdgeTimer();
                 Footer.Text = "Переход недоступен. Проверьте схему в разделе «Экраны».";
@@ -698,14 +721,23 @@ public partial class MainWindow : Window
                     Footer.Text = "Переход отклонён. Проверьте экраны и отпустите клавиши на втором ПК.";
                     return;
                 }
-                if (session.Current.Id != existingGrant || session.Video.Busy || DisplayPending ||
-                    foreground != DesktopInput.GetForegroundWindow() ||
-                    (passage != null ? !DesktopEdge.Free : DesktopInput.ModifiersHeld())) return;
+                if (session.Current.Id != existingGrant || session.Video.Busy || DisplayPending) return;
+                bool lostFocus = foreground != DesktopInput.GetForegroundWindow();
+                if (lostFocus || (passage != null ? !DesktopEdge.Free : DesktopInput.ModifiersHeld()))
+                {
+                    handoffs.Record(lostFocus ? HandoffStep.FocusChanged : HandoffStep.InputBusy,
+                        session, existingGrant, passage?.Side ?? Edge.Off, started);
+                    return;
+                }
                 if (passage is Crossing crossing)
                 {
                     var point = DesktopEdge.Read(track);
                     if (!point.Valid || point.Distance(crossing.Side) >= (track?.Depth ?? 1) ||
-                        track?.Segment(point.Along(crossing.Side)) < 0) return;
+                        track?.Segment(point.Along(crossing.Side)) < 0)
+                    {
+                        handoffs.Record(HandoffStep.LeftEdge, session, existingGrant, crossing.Side, started);
+                        return;
+                    }
                 }
             }
             var capture = new ControlWindow(session, peerName, speed, passage, monitors,

@@ -5,6 +5,9 @@ internal sealed record ScreenSpec(long Token, int Number, int X, int Y, int Widt
     int Rotation = 0, int Scale = 100, int MmWidth = 0, int MmHeight = 0)
 {
     internal bool Measured => MmWidth > 0 && MmHeight > 0;
+    internal ScreenSpec WithSavedSize(ScreenSpec saved, bool allow) =>
+        allow && !Measured && MmWidth == 0 && MmHeight == 0 && saved.Measured && saved.Token == Token
+            ? this with { MmWidth = saved.MmWidth, MmHeight = saved.MmHeight } : this;
     internal bool Valid => Token != 0 && Number is > 0 and <= 65535 &&
         Width is >= 128 and <= 65536 && Height is >= 128 and <= 65536 &&
         X is >= -32768 and <= 32767 && Y is >= -32768 and <= 32767 &&
@@ -71,22 +74,30 @@ internal sealed record DeskLayout(DeskPanel[] Panels)
         ScreenSpec.ValidSet(Side(false)) && ScreenSpec.ValidSet(Side(true));
     internal ScreenSpec[] Side(bool remote) => Panels.Where(p => p.Remote == remote).Select(p => p.Screen).ToArray();
 
-    internal bool Matches(ScreenSpec[] a, ScreenSpec[] b) => Side(false).SequenceEqual(a) && Side(true).SequenceEqual(b);
+    internal bool Matches(ScreenSpec[] a, ScreenSpec[] b, bool allowSavedSize = false)
+    {
+        bool Same(ScreenSpec[] expected, ScreenSpec[] current) =>
+            expected.Length == current.Length && expected.Select((s, i) =>
+                s == current[i].WithSavedSize(s, allowSavedSize)).All(equal => equal);
+        return Same(Side(false), a) && Same(Side(true), b);
+    }
 
     // Display numbers and DPI are reassigned by Windows. Keep positions attached
     // to the corresponding token and require confirmation for geometry changes.
-    internal DeskLayout? Restore(ScreenSpec[] a, ScreenSpec[] b)
+    internal DeskLayout? Restore(ScreenSpec[] a, ScreenSpec[] b, bool allowSavedSize = true)
     {
-        if (Matches(a, b)) return this;
+        if (Matches(a, b, allowSavedSize)) return this;
         if (a.Length + b.Length != Panels.Length) return null;
         var next = new List<DeskPanel>();
         foreach (bool remote in new[] { false, true })
         foreach (var screen in remote ? b : a)
         {
             var panel = Panels.FirstOrDefault(p => p.Remote == remote && p.Screen.Token == screen.Token);
-            if (panel == null || panel.Screen with { Number = screen.Number, Scale = screen.Scale } != screen)
+            if (panel == null) return null;
+            var restored = screen.WithSavedSize(panel.Screen, allowSavedSize);
+            if (panel.Screen with { Number = screen.Number, Scale = screen.Scale } != restored)
                 return null;
-            next.Add(panel with { Screen = screen });
+            next.Add(panel with { Screen = restored });
         }
         return new(next.ToArray());
     }

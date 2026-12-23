@@ -53,6 +53,7 @@ public partial class MainWindow
     private int EffectiveDelay => Crossing.EffectiveDelay(edgeDelay, edgeMap.HasPair, link?.SupportsV8 != false);
     private readonly EdgeGate gate = new();
     private readonly EdgeGate otherGate = new();
+    private EdgeReturn? pendingReturn;
     private readonly DispatcherTimer watchEdge = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(8) };
 
     private void ConnectEdges(Link session)
@@ -66,8 +67,17 @@ public partial class MainWindow
         });
         session.ReturnOffered += (id, offset, side, routeId) => Dispatcher.InvokeAsync(() =>
         {
-            if (link == session && control?.RequestId == id && session.Current.Id == id && DesktopEdge.Free)
-                control.ReturnAt(offset, side, routeId);
+            if (link != session || session.Current.Id != id || routeId != 0 && !session.CanReturnViaMap) return;
+            if (control?.RequestId != id || !DesktopEdge.Free)
+            {
+                session.DeferReturn(id, routeId, offset);
+                return;
+            }
+            control.ReturnAt(offset, side, routeId);
+        });
+        session.ReturnDeferred += (id, routeId, offset) => Dispatcher.InvokeAsync(() =>
+        {
+            if (link == session) pendingReturn?.Busy(id, routeId, offset, Environment.TickCount64);
         });
         session.Declined += id => Dispatcher.InvokeAsync(() =>
         {
@@ -87,13 +97,14 @@ public partial class MainWindow
         if (sendingDrag == null) CloseDropZone();
         gate.Reset();
         otherGate.Reset();
+        pendingReturn = null;
         if (link is { SupportsDesk: true } desk)
         {
             if (!DisplayPending && controller) desk.ConfigureDesk(savedDesk, DeskRule, !paused);
             var state = desk.Edges;
             if (state.Routes.Mapped is { } tracks) foreach (var track in tracks) track.Gate.Reset();
             watchEdge.IsEnabled = !desk.Video.Busy && !DisplayPending && state.Ready &&
-                (controller ? control == null && !paused : desk.Current.Route != null || desk.SupportsFiles && desk.Access.Send);
+                (controller ? control == null && !paused : desk.CanReturnViaMap || desk.SupportsFiles && desk.Access.Send);
             return;
         }
         if (link != null && !DisplayPending)
@@ -112,19 +123,44 @@ public partial class MainWindow
         long now = Environment.TickCount64;
         var (id, route) = session.Current;
         var state = session.Edges;
-        if (WatchDrag(session, state)) return;
+        if (WatchDrag(session, state)) { pendingReturn = null; return; }
         if (session.MappedEdges && !state.Ready) { gate.Reset(); otherGate.Reset(); return; }
         if (state.Routes.Mapped is { } tracks && state.Rule is Crossing deskRule)
         {
-            if (controller ? id != 0 : route == null) return;
+            if (controller ? id != 0 : !session.CanReturnViaMap) return;
             var cursor = DesktopEdge.CursorState();
+            if (pendingReturn is { } attempt)
+            {
+                var seam = attempt.Track;
+                var sample = cursor is { Flags: 1 } pos ? seam.Point(pos.X, pos.Y) : default;
+                if (!attempt.Valid(id, state.Routes.ById(seam.RouteId), sample, DesktopInput.GetForegroundWindow(), now))
+                    pendingReturn = null;
+                else
+                {
+                    if (attempt.Due(now) && DesktopEdge.Free && attempt.Take(sample, now) is int retry)
+                        OfferReturn(session, id, retry, seam.Side, routeId: seam.RouteId);
+                    return;
+                }
+            }
             foreach (var exit in tracks)
             {
                 var point = cursor is { Flags: 1 } c ? exit.Point(c.X, c.Y) : default;
                 int delay = Crossing.EffectiveDelay(deskRule.Delay, exit.Depth > 1, true);
                 if (exit.Gate.Sample(point, exit.Side, delay, now, mapped: exit) is not int pos) continue;
-                if (!DesktopEdge.Free) return;
-                if (!controller) OfferReturn(session, id, pos, exit.Side, routeId: exit.RouteId);
+                if (!controller && session.SupportsMappedReturn)
+                {
+                    var visit = new EdgeReturn(id, exit, point.Along(exit.Side), DesktopInput.GetForegroundWindow(), now);
+                    pendingReturn = visit;
+                    if (!DesktopEdge.Free)
+                    {
+                        handoffs.Record(HandoffStep.ReturnBusy, session, id, exit.Side);
+                        return;
+                    }
+                    if (visit.Take(point, now) is int initial)
+                        OfferReturn(session, id, initial, exit.Side, routeId: exit.RouteId);
+                }
+                else if (!DesktopEdge.Free) return;
+                else if (!controller) OfferReturn(session, id, pos, exit.Side, routeId: exit.RouteId);
                 else if (BlockedByApp()) Footer.Text = "Переход отключён для активной программы.";
                 else _ = StartControl(deskRule with { Side = exit.Side, Offset = pos, RouteId = exit.RouteId });
                 return;

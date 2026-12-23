@@ -48,7 +48,7 @@ internal sealed class CursorPark
         var offer = pending;
         Clear();
         if (active || offer is not Offer point) return;
-        bool hidden = !session.IsClosed && !session.Active && !session.Video.Busy &&
+        bool hidden = !session.IsClosed && !session.Active && !session.Video.Busy && (!session.SupportsDesk || session.Edges.Ready) &&
             DesktopEdge.Free && TryHide(point);
         if (hidden)
         {
