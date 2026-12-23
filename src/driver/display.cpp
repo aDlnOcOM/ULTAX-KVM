@@ -160,7 +160,7 @@ static NTSTATUS start(WDFDEVICE device, WDF_POWER_DEVICE_STATE)
     details.TransmissionType = IDDCX_TRANSMISSION_TYPE_WIRED_OTHER;
     details.pEndPointFriendlyName = L"ULTAX Virtual Display";
     details.pEndPointManufacturerName = L"ULTAX KVM";
-    details.pEndPointModelName = L"ULTAX 1080";
+    details.pEndPointModelName = L"ULTAX Virtual Display";
     details.pHardwareVersion = details.pFirmwareVersion = &version;
     WDF_OBJECT_ATTRIBUTES attributes;
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, Adapter);

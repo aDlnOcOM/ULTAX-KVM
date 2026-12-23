@@ -6,19 +6,21 @@
 #include <wdf.h>
 #include <iddcx.h>
 
-constexpr struct { UINT width, height; } sizes[] = {{1920,1080}, {1600,900}, {1280,720}};
+constexpr struct { UINT width, height, hz; } sizes[] = {
+    {1920,1080,60}, {1600,900,60}, {1280,720,60}, {2560,1440,60}, {3840,2160,30}
+};
 constexpr UINT count = ARRAYSIZE(sizes);
 static DISPLAYCONFIG_VIDEO_SIGNAL_INFO signal(UINT index, bool target)
 {
-    auto [w, h] = sizes[index];
+    auto [w, h, hz] = sizes[index];
     DISPLAYCONFIG_VIDEO_SIGNAL_INFO info{};
     info.activeSize = info.totalSize = {w, h};
     info.AdditionalSignalInfo.videoStandard = 255;
     info.AdditionalSignalInfo.vSyncFreqDivider = target ? 1 : 0;
     info.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE;
-    info.vSyncFreq = {60, 1};
-    info.hSyncFreq = {60 * h, 1};
-    info.pixelRate = 60ull * h * w;
+    info.vSyncFreq = {hz, 1};
+    info.hSyncFreq = {hz * h, 1};
+    info.pixelRate = static_cast<UINT64>(hz) * h * w;
     return info;
 }
 
