@@ -31,15 +31,17 @@ public partial class MainWindow
         _ => $"Нет подключения ({channel}). Проверьте адрес, сеть и разрешения Windows."
     };
 
-    private void ActivateProfile(Guid id)
+    private void ActivateProfile(Guid id, bool background = false)
     {
         if (!book.Items.TryGetValue(id, out var profile) || exiting) return;
-        Reopen();
+        if (background && (profile.Controller || profile.ProtectedPair == null || connecting != null)) return;
+        if (!background) Reopen();
         var available = Lan.Addresses();
         int index = profile.InterfaceIndex(available);
         if (available.Length == 0 || profile.LocalAddress.Length != 0 && index < 0 ||
             profile.Controller && (!IPAddress.TryParse(profile.Address, out var target) || available.Contains(target)))
         {
+            Reopen();
             Footer.Text = "Проверьте адрес второго ПК и сетевой интерфейс профиля «" + profile.Label + "».";
             return;
         }
@@ -55,7 +57,8 @@ public partial class MainWindow
         }
         addresses = available;
         SelectProfile(id);
-        _ = Connect(profile.Controller ? IPAddress.Parse(profile.Address) : addresses[selectedIp], profile.Controller);
+        _ = Connect(profile.Controller ? IPAddress.Parse(profile.Address) : addresses[selectedIp], profile.Controller,
+            background: background);
     }
 
     private void RenderProfiles()
@@ -85,17 +88,22 @@ public partial class MainWindow
             string endpoint = item.Controller ? item.Address :
                 item.LocalAddress.Length == 0 ? "Местная сеть" : item.LocalAddress;
             var role = item.Controller ? "Управление" : "Приём";
-            var card = Section(item.Label, $"{role}    ·    {endpoint}:{item.Plan.Primary}    ·    {host}");
+            var trust = item.ProtectedPair != null ? "    ·    Доверенный ПК" : "";
+            var card = Section(item.Label, $"{role}    ·    {endpoint}:{item.Plan.Primary}    ·    {host}{trust}");
             var row = Row(card);
             if (idle || id != selectedId)
                 AddButton(row, "Активировать", () => ActivateProfile(id), id == selectedId);
+            if (idle && !item.Controller && item.ProtectedPair != null)
+                AddButton(row, "Принимать в фоне", () => ActivateProfile(id, true));
+            if (item.ProtectedPair != null && (idle || link != null))
+                AddButton(row, "Отозвать доверие", () => RevokeTrust(id));
             if (!idle) continue;
             if (id != selectedId)
                 AddButton(row, "Выбрать", () => { SelectProfile(id); Switch(View.Profiles); });
             AddButton(row, "Редактировать", () => EditLocation(id, item));
             AddButton(row, "Копировать", () => EditLocation(Guid.Empty, item with
             {
-                Label = item.Label[..Math.Min(48, item.Label.Length)] + " · копия", LastPort = 0, LastInterface = ""
+                Label = item.Label[..Math.Min(48, item.Label.Length)] + " · копия", LastPort = 0, LastInterface = "", ProtectedPair = null
             }));
             AddButton(row, "Удалить", () =>
             {
@@ -107,7 +115,7 @@ public partial class MainWindow
                 Footer.Text = Persist() ? "Профиль удалён." : "Изменения действуют только до выхода.";
             });
         }
-        Section("Как пользоваться профилями", "Сохраните профиль и настройте экраны, управление, звук, видео и буфер. «Активировать» сразу начинает подключение или приём. Сверьте код на обоих ПК.");
+        Section("Как пользоваться профилями", "Сохраните профиль и настройте экраны, управление, звук, видео и буфер. «Активировать» начинает подключение или приём. Для доверенного ПК доступен фоновый приём одного соединения.");
     }
 
     private void EditLocation(Guid id, LocationProfile item)
@@ -126,6 +134,7 @@ public partial class MainWindow
             return Field(row, title, value, width, max);
         }
         var name = Input(panel, "Название", item.Label, 320, 63);
+        if (item.ProtectedPair != null) panel.Children.Add(Text("При смене роли доверие сбросится. Сверьте код заново."));
         var deviceId = item.DeviceId;
         if (id == Guid.Empty && deviceId != Guid.Empty)
         {
@@ -185,7 +194,8 @@ public partial class MainWindow
             plan = plan with { Reserves = string.Join(", ", numbers) };
             var changed = item.Plan != plan || item.Controller != send || item.LocalAddress != local || item.Address != remote;
             var updated = item with { Label = label, DeviceId = deviceId, Controller = send, Address = remote, LocalAddress = local,
-                Ports = plan, LastPort = changed ? 0 : item.LastPort, LastInterface = changed ? "" : item.LastInterface };
+                Ports = plan, LastPort = changed ? 0 : item.LastPort, LastInterface = changed ? "" : item.LastInterface,
+                ProtectedPair = item.Controller == send && id != Guid.Empty ? item.ProtectedPair : null };
             if (!updated.Valid) { Footer.Text = "Проверьте настройки профиля."; return; }
             var key = id == Guid.Empty ? book.Add(updated) : id;
             book.Items[key] = updated;

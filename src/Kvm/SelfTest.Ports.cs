@@ -138,7 +138,8 @@ internal static partial class SelfTest
         var partner = Pairing.Authenticate(declined, false, receiver, Accept, token, expected: controller);
         try { await Task.WhenAll(wrong, partner); }
         catch (Exception e) when (e is UnexpectedDevice or PairingRejected) { }
-        Verify(wrong.Exception?.GetBaseException() is UnexpectedDevice && partner.Exception?.GetBaseException() is PairingRejected &&
-            tried.SequenceEqual([spare]), "device mismatch aborts both ends before sharing and never tries another port");
+        if (wrong.Exception?.GetBaseException() is not UnexpectedDevice || partner.Exception?.GetBaseException() is not PairingRejected)
+            throw new InvalidDataException($"Mismatch results {wrong.Exception?.GetBaseException().GetType().Name} and {partner.Exception?.GetBaseException().GetType().Name}");
+        Verify(tried.SequenceEqual([spare]), "device mismatch aborts both ends before sharing and never tries another port");
     }
 }

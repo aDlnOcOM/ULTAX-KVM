@@ -58,6 +58,23 @@ public partial class MainWindow
         Click("Отмена");
         if (window.Selected != receiver) throw new InvalidOperationException("Cancel changed saved settings");
         Console.WriteLine("PASS cancelling a profile edit preserves its saved name and parameters");
+        window.PreviewPage(45);
+        if (!window.TrayActions().Any(item => item.Label == "Принимать в фоне · Дом"))
+            throw new InvalidOperationException("Missing background action");
+        Click("Копировать");
+        Type("Название", "Другой дом");
+        Click("Сохранить и выбрать");
+        if (window.Selected?.Label != "Другой дом" || window.Selected.ProtectedPair != null)
+            throw new InvalidOperationException("Profile copied a trusted credential");
+        Console.WriteLine("PASS only trusted receiver profiles can wait in the tray and copies never inherit trust");
+        window.PreviewPage(4);
+        if (window.pendingTrust?.Requested != false) throw new InvalidOperationException("Trust enabled by default");
+        Click("Доверять этому ПК  ·  Выкл");
+        if (!window.pendingTrust.Requested) throw new InvalidOperationException("Missing trust choice");
+        Click("Доверять этому ПК  ·  Вкл");
+        if (window.pendingTrust.Requested) throw new InvalidOperationException("Trust could not be disabled");
+        Console.WriteLine("PASS interactive trust consent starts disabled and can be withdrawn before confirmation");
+        window.connecting?.Dispose();
         window.Close();
     }
 }

@@ -83,7 +83,8 @@ public partial class MainWindow
     private void RefreshTray()
     {
         if (tray == null || exiting) return;
-        string state = approval != null ? "Подтвердите подключение" :
+        string state = WaitingInBackground ? "Фоновый приём · " + LocalTarget :
+            approval != null ? "Подтвердите подключение" :
             link == null ? connecting != null ? "Подключение" : "Нет подключения" :
             link.Active ? controller ? "Управление " + peerName : "Ввод от " + peerName : peerName;
         if (Transferring) state += " · передача данных";
@@ -106,6 +107,8 @@ public partial class MainWindow
         {
             if (session != null && id == selectedId) continue;
             items.Add(new("Активировать · " + profile.Label, () => ActivateProfile(id)));
+            if (connecting == null && !profile.Controller && profile.ProtectedPair != null)
+                items.Add(new("Принимать в фоне · " + profile.Label, () => ActivateProfile(id, true)));
         }
         if (book.Items.Count != 0) items.Add(new(""));
         if (approval != null) items.Add(new("Подтвердить подключение…", () => OpenView(View.Connection)));
@@ -118,7 +121,7 @@ public partial class MainWindow
         items.Add(new("Остановить звук", currentRoute.Local == AudioMode.Off ? null : StopAudio));
         items.Add(new("Остановить показ", session?.Video.Busy == true ? StopVideo : DisplayPending ? StopTransition : null));
         items.Add(new("Полученные файлы", receivedFolder == null ? null : OpenReceivedFolder));
-        items.Add(new("Отключиться", connecting == null ? null : () =>
+        items.Add(new(WaitingInBackground ? "Остановить приём" : "Отключиться", connecting == null ? null : () =>
         {
             if (connecting != null && session == link) Cancel("Соединение закрыто.");
         }));

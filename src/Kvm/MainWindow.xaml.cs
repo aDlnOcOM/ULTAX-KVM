@@ -1,5 +1,6 @@
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Authentication;
@@ -32,12 +33,15 @@ public partial class MainWindow : Window
     private string peerName = "", protocol = "", status = "";
     private string? code;
     private TaskCompletionSource<bool>? approval;
+    private PairTrust? pendingTrust;
+    private bool WaitingInBackground => pendingTrust?.RequireKnown == true && link == null;
     private CancellationTokenSource? connecting;
     private bool controller;
     private Link? link;
     private ControlWindow? control;
     private nint hwnd;
     private bool exiting, starting;
+    private readonly bool previewOnly;
     private readonly Hotkeys hotkeys;
     private double speed = 1;
     private static readonly string SettingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -47,6 +51,7 @@ public partial class MainWindow : Window
     public MainWindow() : this(false) { }
     internal MainWindow(bool preview)
     {
+        previewOnly = preview;
         hotkeys = preview ? new((_,_,_) => true, _ => { }) :
             new((id, mask, vk) => DesktopInput.RegisterHotKey(hwnd, id, mask, vk),
             id => DesktopInput.UnregisterHotKey(hwnd, id));
@@ -66,7 +71,6 @@ public partial class MainWindow : Window
         OtherMonitor.TabIndex = 11;
         addresses = preview ? [IPAddress.Parse("192.168.1.24")] : Lan.Addresses();
         if (!preview) LoadProfiles();
-        else unreadable = true; // Preview and UI checks never persist settings.
         LocalName.Text = preview ? "DESKTOP-A" : Environment.MachineName;
         Port.Text = Lan.Port.ToString();
         LeftMonitor.Number = 1;
@@ -399,6 +403,7 @@ public partial class MainWindow : Window
                 display.Margin = new(0,22,0,8);
                 display.Foreground = Paint.B("#F2C681");
                 box.Children.Add(display);
+                if (pendingTrust is { } trust) RenderTrustChoice(box, trust);
                 var buttons = Row(box);
                 AddButton(buttons,"Коды совпадают", () =>
                 {
@@ -411,7 +416,9 @@ public partial class MainWindow : Window
             }
             else
             {
-                var waiting = Section(status, controller || approval != null ? "Для завершения подключения нужны оба подтверждения." :
+                var waiting = Section(status, WaitingInBackground ?
+                    "Ожидание одного доверенного ПК. При смене сети приём остановится. Для остановки нажмите «Отменить»." :
+                    controller || approval != null ? "Для завершения подключения нужны оба подтверждения." :
                     $"На управляющем ПК введите адрес {LocalTarget}. Ожидание подключения длится две минуты.");
                 var buttons = Row(waiting);
                 if (!controller && approval == null) AddButton(buttons,"Скопировать адрес", () => CopyIp(this, new()));
@@ -473,12 +480,14 @@ public partial class MainWindow : Window
             Switch(View.Connection);
         });
         if (addresses.Length != 0 && !unavailable) AddButton(refresh,"Скопировать адрес", () => CopyIp(this,new()));
-        var info = Text("После отключения разрешение сбрасывается. Новое соединение потребует повторной сверки кода.");
+        var info = Text(Selected?.ProtectedPair != null ?
+            "В профиле сохранено доверие. Если оба ПК подтвердят друг друга, новая сверка кода не потребуется." :
+            "Сверьте код при подключении. Для повторного входа без кода включите доверие на обоих ПК.");
         info.Margin = new(2,3,0,0);
         Body.Children.Add(info);
     }
 
-    private async Task Connect(IPAddress ip, bool initiating, int explicitPort = 0)
+    private async Task Connect(IPAddress ip, bool initiating, int explicitPort = 0, bool background = false)
     {
         if (connecting != null || link != null) return;
         var profile = Selected;
@@ -500,18 +509,29 @@ public partial class MainWindow : Window
         using var attempt = new CancellationTokenSource();
         connecting = attempt;
         var ct = attempt.Token;
+        var selection = selectedId;
+        var trust = new PairTrust(selection == Guid.Empty ? Guid.NewGuid() : selection, profile?.ProtectedPair, background);
+        pendingTrust = trust;
+        void NetworkChanged(object? sender, EventArgs args) => Dispatcher.InvokeAsync(() =>
+        {
+            if (connecting != attempt || !WaitingInBackground) return;
+            const string notice = "Сеть изменилась. Фоновый приём остановлен. Выберите профиль заново.";
+            Cancel(notice);
+            tray?.Notify(notice);
+        });
         status = initiating ? "Подключение к " + ip + "…" : "Ожидание на " + ip;
         Switch(View.Connection);
         string result = "Соединение закрыто.";
         try
         {
-            var selection = selectedId;
+            if (background) NetworkChange.NetworkAddressChanged += NetworkChanged;
             void Progress(IPEndPoint endpoint) => Dispatcher.InvokeAsync(() =>
             {
                 if (attempt != connecting || approval != null || link != null) return;
                 controlEndpoint = endpoint;
                 status = initiating ? $"Подключение к {endpoint}…" : $"Ожидание на {endpoint}";
                 Switch(View.Connection);
+                if (background && IsVisible) HideInTray();
             });
             async Task<bool> Confirm(string fingerprint)
             {
@@ -519,6 +539,7 @@ public partial class MainWindow : Window
                 {
                     ct.ThrowIfCancellationRequested();
                     code = fingerprint;
+                    pendingTrust = trust;
                     approval = new(TaskCreationOptions.RunContinuationsAsynchronously);
                     status = "Подтвердите подключение";
                     Switch(View.Connection);
@@ -528,24 +549,33 @@ public partial class MainWindow : Window
                 return await decision;
             }
             using var connected = await Task.Run(() => Lan.Establish(ip, initiating, local, plan, preferred,
-                book.LocalId, profile?.DeviceId ?? Guid.Empty, Confirm, Progress, ct), ct);
+                book.LocalId, profile?.DeviceId ?? Guid.Empty, Confirm, Progress, ct, trust), ct);
             var pair = connected.Pair;
             var stream = pair.Stream;
             ct.ThrowIfCancellationRequested();
             code = null;
             approval = null;
-            status = "";
+            pendingTrust = null;
+            status = trust.Automatic ? "Доверенный ПК. Подключение подтверждено на обоих устройствах." :
+                trust.FailedToSave ? "Windows не сохранила доверие. При следующем подключении сверьте код." :
+                trust.Result != null ? "ПК добавлен в доверенные для этого профиля." :
+                trust.Requested ? "Второй ПК не включил доверие. При следующем подключении сверьте код." : "";
             peerName = pair.Name;
             protocol = stream.SslProtocol == SslProtocols.Tls13 ? "TLS 1.3" : "TLS 1.2";
             localEndpoint = connected.Local;
             controlEndpoint = initiating ? connected.Remote : connected.Local;
-            var key = book.Confirm(selection, pair.Device, peerName, connected.Remote, connected.Local, initiating, plan);
+            var key = book.Confirm(selection, pair.Device, peerName, connected.Remote, connected.Local, initiating, plan, trust);
             SelectProfile(key);
-            if (!Persist()) status = "Профиль действует только до выхода.";
+            if (!Persist())
+            {
+                book.Items[key] = book.Items[key] with { ProtectedPair = null };
+                status = "Не удалось обновить настройки на диске. Проверьте доверие после перезапуска.";
+            }
             using var session = new Link(initiating, new DesktopInput(), NativeClip.GetClipboardSequenceNumber,
                 pair.SupportsEdgeMap, pair.SupportsPairs, pair.SupportsV8)
                 { Trace = handoffs, ControlPort = controlEndpoint.Port, MediaPorts = pair.SupportsPorts ? plan : null };
             link = session;
+            if (background) tray?.Notify("Доверенный ПК подключён · " + ProfileName);
             ConnectSound(session, pair, connected.Local.Address, connected.Remote.Address);
             ConnectVideo(session, pair, connected.Local.Address, connected.Remote.Address);
             ConnectClipboard(session);
@@ -568,6 +598,7 @@ public partial class MainWindow : Window
         {
             result = e switch
             {
+                UnexpectedDevice when background => "Доверие не подтверждено. Фоновый приём остановлен. Активируйте профиль и сверьте код.",
                 UnexpectedDevice => "По этому адресу ответил другой ПК. Проверьте профиль или выберите «Новый ПК».",
                 PairingRejected => "Соединение отклонено.",
                 OperationCanceledException or TimeoutException => "Время ожидания истекло. Проверьте соединение.",
@@ -580,7 +611,12 @@ public partial class MainWindow : Window
         }
         finally
         {
-            if (connecting == attempt) Cancel(result);
+            if (background) NetworkChange.NetworkAddressChanged -= NetworkChanged;
+            if (connecting == attempt)
+            {
+                if (background && !IsVisible) tray?.Notify(result);
+                Cancel(result);
+            }
         }
     }
 
@@ -598,6 +634,7 @@ public partial class MainWindow : Window
         RefreshEdgeTimer();
         approval?.TrySetCanceled();
         approval = null;
+        pendingTrust = null;
         code = null;
         old?.Cancel();
         session?.Dispose();
@@ -698,7 +735,20 @@ public partial class MainWindow : Window
 
     internal void PreviewPage(int page)
     {
-        if (page is 43 or 44)
+        if (page is 45 or 46)
+        {
+            PreviewPage(12);
+            book.Items[selectedId] = Selected! with { Controller = false, LocalAddress = address, ProtectedPair = "preview" };
+            if (page == 45) Switch(View.Profiles);
+            else
+            {
+                pendingTrust = new PairTrust(selectedId, "preview", true);
+                connecting = new();
+                status = $"Ожидание на {LocalTarget}";
+                Switch(View.Connection);
+            }
+        }
+        else if (page is 43 or 44)
         {
             PreviewPage(12);
             var profile = Selected!;
@@ -719,6 +769,7 @@ public partial class MainWindow : Window
         else if (page == 4)
         {
             code = "50C4  B750  7F86  A532  9A2C";
+            pendingTrust = new PairTrust(Guid.NewGuid()) { CanOffer = true };
             approval = new(TaskCreationOptions.RunContinuationsAsynchronously);
             connecting = new();
             Switch(View.Connection);
@@ -763,13 +814,14 @@ public partial class MainWindow : Window
     private void RenderHelp()
     {
         Section("1. Подготовьте второй ПК", "Запустите ULTAX KVM на обоих ПК в одной локальной сети. На втором ПК откройте «Подключение». Выберите «Принимать управление».");
-        Section("2. Подключитесь с этого ПК", "Введите IP-адрес второго ПК. Сверьте все пять групп кода на двух экранах. Подтвердите совпадение на обоих ПК.");
+        Section("2. Подключитесь с этого ПК", "Введите IP-адрес второго ПК. Сверьте все пять групп кода на двух экранах. Для входа без кода в будущем включите «Доверять этому ПК» на обеих сторонах. Подтвердите совпадение кода.");
         Section("3. Передайте ввод", $"Нажмите «Управлять ПК» или {Shortcut}. Для возврата нажмите {ReturnLabel}. Изображение остаётся на каждом ПК.");
         Section("4. Включите переход через край", $"Откройте «Экраны» на обоих ПК. На каждом ПК с несколькими мониторами выберите один. На ПК A задайте сторону ПК B. Задержите курсор на зелёном участке края. Для возврата используйте встречный край или {ReturnLabel}.");
         Section("5. Настройте общий буфер", "На обоих ПК откройте «Буфер обмена». Обмен включён по умолчанию. Скопируйте текст, изображение или файлы. Дождитесь доставки и нажмите Ctrl + V.");
         Section("6. Объедините звук", "Откройте «Звук» на обоих ПК. На ПК с наушниками выберите их и нажмите «Слушать второй ПК». На другом ПК выберите выход приложения и нажмите «Передавать звук». Для звука нужен TCP-порт 24831.");
         Section("7. Покажите экран", $"Откройте «Трансляция» на обоих ПК. На ПК A выберите источник и нажмите «Начать показ». На ПК B выберите «В окне» или «На весь экран». Для возврата к KVM нажмите {Shortcut}. Для видео нужен TCP-порт 24832.");
         Section("8. Переключайте режимы", $"На ПК A назначьте источник для {ModeShortcut}. Нажмите сочетание и отпустите все клавиши. Подтвердите показ на ПК B. Повторное нажатие на ПК A завершит показ. При отключении ПК назначение сбрасывается.");
-        Section("Если соединения нет", $"Проверьте выбранный адрес и доступность TCP-порта {Lan.Port} в частной сети. Проверьте разрешение приложения в брандмауэре Windows. Для новой попытки запустите приём заново.");
+        Section("Профили и доступ", "Создайте отдельный профиль для каждой сети. Выберите «Активировать», чтобы начать подключение или приём. «Принимать в фоне» ожидает одного доверенного ПК. В профиле можно отозвать доверие.");
+        Section("Если соединения нет", $"Проверьте адрес и TCP-порт {CurrentPort} в частной сети. Сверьте резервные порты в обоих профилях. Для новой попытки запустите приём заново.");
     }
 }

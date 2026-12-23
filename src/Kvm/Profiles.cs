@@ -56,13 +56,14 @@ internal sealed record LastConnection(Guid DeviceId, bool Controller, string Add
 
 internal sealed record LocationProfile(string Label, Settings Options, string Address, bool Controller = true,
     Guid DeviceId = default, string LocalAddress = "", PortPlan? Ports = null, int LastPort = 0,
-    string LastInterface = "")
+    string LastInterface = "", string? ProtectedPair = null)
 {
     internal PortPlan Plan => Ports ?? new PortPlan();
     internal bool Valid => Label is { Length: > 0 and <= 63 } && !string.IsNullOrWhiteSpace(Label) &&
         !Label.Any(char.IsControl) && Options is { Valid: true } &&
         (Address == "" || PortPlan.Private(Address)) && (LocalAddress == "" || PortPlan.Private(LocalAddress)) &&
         (LastInterface == "" || PortPlan.Private(LastInterface)) &&
+        (ProtectedPair == null || DeviceId != Guid.Empty && ProtectedPair.Length is > 0 and <= 32768) &&
         Plan.TryReserves(out _) && (LastPort == 0 || Plan.Candidates(Plan.Primary).Contains(LastPort));
 
     internal int InterfaceIndex(IPAddress[] addresses) =>
@@ -103,14 +104,14 @@ internal sealed class Profiles
     }
 
     internal Guid Confirm(Guid selection, Guid device, string host, IPEndPoint remote, IPEndPoint local,
-        bool controller, PortPlan ports)
+        bool controller, PortPlan ports, PairTrust? trust = null)
     {
         var server = controller ? remote : local;
         if (device == Guid.Empty || device == LocalId || !Lan.Private(server.Address) ||
             !Lan.Private(remote.Address) || !ValidHost(host) || !ports.TryReserves(out _) ||
             !ports.Candidates(ports.Primary).Contains(server.Port)) throw new InvalidDataException("Invalid connection.");
         if (selection != Guid.Empty && !Items.ContainsKey(selection)) throw new InvalidDataException("Unknown profile.");
-        if (selection == Guid.Empty)
+        if (selection == Guid.Empty && trust == null)
         {
             var matches = Items.Where(p => p.Value.DeviceId == device && p.Value.Controller == controller).ToArray();
             if (matches.Length == 1) selection = matches[0].Key;
@@ -121,12 +122,17 @@ internal sealed class Profiles
         {
             DeviceId = device, Controller = controller, Address = remote.Address.ToString(),
             LastInterface = local.Address.ToString(),
-            Ports = ports, LastPort = server.Port
+            Ports = ports, LastPort = server.Port, ProtectedPair = trust?.Result
         };
         if (!next.Valid) throw new InvalidDataException("Invalid profile.");
+        if (selection == Guid.Empty)
+        {
+            selection = trust?.ProfileId ?? Guid.NewGuid();
+            if (selection == Guid.Empty || Items.ContainsKey(selection)) throw new InvalidDataException();
+        }
+        else if (trust != null && selection != trust.ProfileId) throw new InvalidDataException();
         Hosts[device] = host;
-        if (selection == Guid.Empty) selection = Add(next);
-        else Items[selection] = next;
+        Items[selection] = next;
         return LastId = selection;
     }
 

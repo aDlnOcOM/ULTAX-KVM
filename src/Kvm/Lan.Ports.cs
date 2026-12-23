@@ -39,7 +39,7 @@ internal static partial class Lan
 
     internal static async Task<ConnectedPeer> Establish(IPAddress ip, bool controller, IPAddress? local,
         PortPlan plan, int preferred, Guid device, Guid expected, Func<string, Task<bool>> confirm,
-        Action<IPEndPoint> progress, CancellationToken ct)
+        Action<IPEndPoint> progress, CancellationToken ct, PairTrust? trust = null)
     {
         if (!Private(ip) || local != null && !Private(local)) throw new InvalidDataException();
         if (!controller)
@@ -48,7 +48,7 @@ internal static partial class Lan
             using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
             using (var listener = Listen(ip, plan.Candidates(plan.Primary)))
             {
-                wait.CancelAfter(TimeSpan.FromMinutes(2));
+                if (trust?.RequireKnown != true) wait.CancelAfter(TimeSpan.FromMinutes(2));
                 progress((IPEndPoint)listener.LocalEndpoint);
                 while (true)
                 {
@@ -61,17 +61,17 @@ internal static partial class Lan
             {
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 deadline.CancelAfter(TimeSpan.FromSeconds(70));
-                var pair = await Pairing.Authenticate(client, false, device, confirm, deadline.Token, expected: expected);
+                var pair = await Pairing.Authenticate(client, false, device, confirm, deadline.Token, expected: expected, trust: trust);
                 return new(client, pair);
             }
             catch { client.Dispose(); throw; }
         }
 
-        return await Dial(ip, local, plan.DialOrder(preferred), device, expected, confirm, progress, ct);
+        return await Dial(ip, local, plan.DialOrder(preferred), device, expected, confirm, progress, ct, trust);
     }
 
     internal static async Task<ConnectedPeer> Dial(IPAddress ip, IPAddress? local, int[] ports, Guid device,
-        Guid expected, Func<string, Task<bool>> confirm, Action<IPEndPoint> progress, CancellationToken ct)
+        Guid expected, Func<string, Task<bool>> confirm, Action<IPEndPoint> progress, CancellationToken ct, PairTrust? trust = null)
     {
         bool timedOut = false;
         foreach (int port in ports)
@@ -93,7 +93,7 @@ internal static partial class Lan
                     verifying = true;
                     deadline.CancelAfter(TimeSpan.FromSeconds(70));
                     return confirm(code);
-                }, deadline.Token, expected: expected);
+                }, deadline.Token, expected: expected, trust: trust);
                 handoff = true;
                 return new(socket, pair);
             }

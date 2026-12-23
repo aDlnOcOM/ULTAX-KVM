@@ -82,17 +82,14 @@ internal static partial class Pairing
     private const SslProtocols Allowed = SslProtocols.Tls12 | SslProtocols.Tls13;
     private static readonly UTF8Encoding HostEncoding = new(false, true);
 
-    private static X509Certificate2 Identity()
+    private static byte[] Identity(bool reusable)
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = new CertificateRequest("CN=ULTAXKVM", key, HashAlgorithmName.SHA256);
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
         var now = DateTimeOffset.UtcNow;
-        using var cert = request.CreateSelfSigned(now.AddMinutes(-5), now.AddHours(24));
-        // Schannel needs a user key container. No trust store changes or saved pairings.
-        byte[] pfx = cert.Export(X509ContentType.Pfx);
-        try { return X509CertificateLoader.LoadPkcs12(pfx, (string?)null, X509KeyStorageFlags.UserKeySet); }
-        finally { CryptographicOperations.ZeroMemory(pfx); }
+        using var cert = request.CreateSelfSigned(now.AddMinutes(-5), reusable ? now.AddYears(1) : now.AddHours(24));
+        return cert.Export(X509ContentType.Pfx);
     }
 
     // New private certificates have no public CA. TLS proves possession. Both
@@ -115,10 +112,12 @@ internal static partial class Pairing
     }
 
     internal static async Task<PairedConnection> Authenticate(TcpClient socket, bool controller,
-        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 9, Guid expected = default)
+        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 9, Guid expected = default,
+        PairTrust? trust = null)
     {
         socket.NoDelay = true;
-        var cert = Identity();
+        using var identity = new HandshakeIdentity();
+        var cert = identity.Load(trust, device, expected, controller);
         List<SslApplicationProtocol> protocols = maxVersion switch
         {
             3 => [Legacy], 4 => [WithSound, Legacy], 5 => [Protocol, WithSound, Legacy],
@@ -158,13 +157,28 @@ internal static partial class Pairing
             var both = controller ? own.Concat(peer) : peer.Concat(own);
             var fingerprint = Convert.ToHexString(SHA256.HashData(both.ToArray()).AsSpan(0, 10));
             string code = string.Join("  ", fingerprint.Chunk(4).Select(chars => new string(chars)));
-            Task<bool> local = confirm(code);
-            Task other = AcceptPeer(stream, ct);
-            if (await Task.WhenAny(local, other).WaitAsync(ct) == other) await other;
-            bool accepted = await local.WaitAsync(ct);
-            await stream.WriteAsync(new byte[] { accepted ? (byte)1 : (byte)0 }, ct);
-            if (!accepted) throw new PairingRejected();
-            await other;
+            bool automatic = ports && await BothAgree(stream, identity.Matches(peer), ct);
+            if (!automatic)
+            {
+                bool allowManual = trust?.RequireKnown != true;
+                if (ports) allowManual = await BothAgree(stream, allowManual, ct);
+                if (!allowManual) throw new UnexpectedDevice();
+            }
+            if (trust != null)
+            {
+                trust.CanOffer = ports;
+                trust.Automatic = automatic;
+            }
+            if (!automatic)
+            {
+                Task<bool> local = confirm(code);
+                Task other = AcceptPeer(stream, ct);
+                if (await Task.WhenAny(local, other).WaitAsync(ct) == other) await other;
+                bool accepted = await local.WaitAsync(ct);
+                await stream.WriteAsync(new byte[] { accepted ? (byte)1 : (byte)0 }, ct);
+                if (!accepted) throw new PairingRejected();
+                await other;
+            }
             byte[] name = new byte[80];
             device.TryWriteBytes(name.AsSpan(64));
             HostEncoding.GetEncoder().Convert(Environment.MachineName.AsSpan(), name.AsSpan(0, 63),
@@ -181,11 +195,14 @@ internal static partial class Pairing
             bool matches = expected == Guid.Empty || peerId == expected;
             if (ports)
             {
-                // Finish checking both profile bindings before starting any sharing.
-                await stream.WriteAsync(new byte[] { matches ? (byte)1 : (byte)0 }, ct);
-                if (matches) await AcceptPeer(stream, ct);
+                // Drain both decisions before either peer closes the TLS connection.
+                // Closing with the peer's decision unread may discard our rejection.
+                bool approved = await BothAgree(stream, matches, ct);
+                if (matches && !approved) throw new PairingRejected();
             }
             if (!matches) throw new UnexpectedDevice();
+            if (automatic || ports && await BothAgree(stream, trust?.Requested == true, ct))
+                trust!.Commit(device, peerId, controller, identity.Envelope, peer);
             return new(stream, host, peerId, cert, peer, audio, video, mapped, pairs, desktop, ports);
         }
         catch { stream.Dispose(); cert.Dispose(); throw; }

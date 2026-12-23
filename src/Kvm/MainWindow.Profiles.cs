@@ -83,7 +83,7 @@ public partial class MainWindow
 
     private bool Persist()
     {
-        if (unreadable) return false;
+        if (unreadable || previewOnly) return false;
         try { book.Save(ProfilePath); return true; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException) { return false; }
     }
