@@ -73,6 +73,7 @@ Copy-Item -LiteralPath '.\docs\virtual-display.md' -Destination "$output\docs" -
 Copy-Item -LiteralPath '.\docs\0.1.3-dev.1.md' -Destination "$output\docs" -Force
 Copy-Item -LiteralPath '.\docs\0.1.3-dev.2.md' -Destination "$output\docs" -Force
 Copy-Item -LiteralPath '.\docs\0.1.3-dev.3.md' -Destination "$output\docs" -Force
+Copy-Item -LiteralPath '.\docs\0.1.3-dev.4.md' -Destination "$output\docs" -Force
 $runtime = (Get-Content -LiteralPath "$output\ULTAXKVM.runtimeconfig.json" -Raw | ConvertFrom-Json).runtimeOptions
 $core = ($runtime.includedFrameworks | Where-Object name -eq 'Microsoft.NETCore.App').version
 $desktop = ($runtime.includedFrameworks | Where-Object name -eq 'Microsoft.WindowsDesktop.App').version
@@ -90,7 +91,7 @@ foreach ($file in 'ULTAXKVM.exe', 'ULTAXKVM.dll', 'hostfxr.dll', 'hostpolicy.dll
 $expected = $published + @(
     'UltaxInput.dll', 'UltaxAudio.dll', 'UltaxVideo.dll', 'UltaxCodec.dll',
     'README.md', 'LICENSE', 'docs\virtual-display.md', 'docs\0.1.3-dev.1.md', 'docs\0.1.3-dev.2.md',
-    'docs\0.1.3-dev.3.md',
+    'docs\0.1.3-dev.3.md', 'docs\0.1.3-dev.4.md',
     'docs\dotnet\LICENSE.TXT', 'docs\dotnet\THIRD-PARTY-NOTICES.TXT', 'docs\dotnet\WindowsDesktop-LICENSE.txt'
 )
 $files = Get-ChildItem -LiteralPath $output -File -Force -Recurse |
