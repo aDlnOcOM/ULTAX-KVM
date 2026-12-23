@@ -24,9 +24,9 @@ internal static partial class SelfTest
             using var receiver = await server.AcceptTcpClientAsync(ct);
             string? first = null, second = null;
             var left = Pairing.Authenticate(sender, true, idA,
-                value => { first = value; return Task.FromResult(true); }, ct, olderController ? version : 14, idB, a);
+                value => { first = value; return Task.FromResult(true); }, ct, olderController ? version : 15, idB, a);
             var right = Pairing.Authenticate(receiver, false, idB,
-                value => { second = value; return Task.FromResult(true); }, ct, olderController ? 14 : version, idA, b);
+                value => { second = value; return Task.FromResult(true); }, ct, olderController ? 15 : version, idA, b);
             await Task.WhenAll(left, right);
             using var pairA = left.Result;
             using var pairB = right.Result;
@@ -36,7 +36,8 @@ internal static partial class SelfTest
                 pairA.SupportsFiles != (version >= 11) || pairB.SupportsFiles != (version >= 11) ||
                 pairA.SupportsAdaptive != (version >= 12) || pairB.SupportsAdaptive != (version >= 12) ||
                 pairA.SupportsMappedReturn != (version >= 13) || pairB.SupportsMappedReturn != (version >= 13) ||
-                pairA.SupportsMediaRetry != (version >= 14) || pairB.SupportsMediaRetry != (version >= 14))
+                pairA.SupportsMediaRetry != (version >= 14) || pairB.SupportsMediaRetry != (version >= 14) ||
+                pairA.SupportsParallelMedia != (version >= 15) || pairB.SupportsParallelMedia != (version >= 15))
                 throw new InvalidOperationException("Unexpected trust or manual confirmation state.");
         }
 
@@ -69,8 +70,10 @@ internal static partial class SelfTest
         await RunPair(resumedA, resumedB, true, 13);
         await RunPair(resumedA, resumedB, true, 13, olderController: true);
         await RunPair(resumedA, resumedB, true, 14);
+        await RunPair(resumedA, resumedB, true, 14, olderController: true);
+        await RunPair(resumedA, resumedB, true, 15);
         Verify(resumedA.Automatic && resumedB.Automatic,
-            "both role orders negotiate only shared capabilities across protocols 12, 13 and 14");
+            "both role orders negotiate only shared capabilities across protocols 12 through 15");
         Verify(resumedA.Result == a.Result && resumedB.Result == b.Result,
             "matching Windows-protected credentials resume a mutual TLS pair without prompting");
         Verify(resumedA.Restore(idA, idB, false) == null && resumedA.Restore(idA, Guid.NewGuid(), true) == null &&

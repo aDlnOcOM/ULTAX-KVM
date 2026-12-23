@@ -66,13 +66,14 @@ internal sealed record PairedConnection(SslStream Stream, string Name, Guid Devi
     byte[] PeerPin, bool SupportsAudio, bool SupportsVideo, bool SupportsEdgeMap, bool SupportsPairs,
     bool SupportsV8, bool SupportsPorts = false, bool SupportsDesk = false, bool SupportsFiles = false,
     bool SupportsAdaptive = false, bool SupportsMappedReturn = false, Guid SessionId = default,
-    bool SupportsMediaRetry = false) : IDisposable
+    bool SupportsMediaRetry = false, bool SupportsParallelMedia = false) : IDisposable
 {
     public void Dispose() { Stream.Dispose(); Certificate.Dispose(); }
 }
 
 internal static partial class Pairing
 {
+    private static readonly SslApplicationProtocol ParallelMedia = new("ultax-kvm/15");
     private static readonly SslApplicationProtocol MediaRetry = new("ultax-kvm/14");
     private static readonly SslApplicationProtocol MappedReturn = new("ultax-kvm/13");
     private static readonly SslApplicationProtocol QualityAndPointer = new("ultax-kvm/12");
@@ -118,7 +119,7 @@ internal static partial class Pairing
     }
 
     internal static async Task<PairedConnection> Authenticate(TcpClient socket, bool controller,
-        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 14, Guid expected = default,
+        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 15, Guid expected = default,
         PairTrust? trust = null)
     {
         socket.NoDelay = true;
@@ -135,7 +136,8 @@ internal static partial class Pairing
             11 => [FileCards, JoinedScreens, NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy],
             12 => [QualityAndPointer, FileCards, JoinedScreens, NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy],
             13 => [MappedReturn, QualityAndPointer, FileCards, JoinedScreens, NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy],
-            _ => [MediaRetry, MappedReturn, QualityAndPointer, FileCards, JoinedScreens, NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy]
+            14 => [MediaRetry, MappedReturn, QualityAndPointer, FileCards, JoinedScreens, NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy],
+            _ => [ParallelMedia, MediaRetry, MappedReturn, QualityAndPointer, FileCards, JoinedScreens, NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy]
         };
         var stream = new SslStream(socket.GetStream(), false, Provisional);
         try
@@ -154,7 +156,8 @@ internal static partial class Pairing
                     EnabledSslProtocols = Allowed, ApplicationProtocols = protocols,
                     AllowRenegotiation = false, AllowTlsResume = false
                 }, ct);
-            bool mediaRetry = stream.NegotiatedApplicationProtocol == MediaRetry;
+            bool parallelMedia = stream.NegotiatedApplicationProtocol == ParallelMedia;
+            bool mediaRetry = parallelMedia || stream.NegotiatedApplicationProtocol == MediaRetry;
             bool mappedReturn = mediaRetry || stream.NegotiatedApplicationProtocol == MappedReturn;
             bool adaptive = mappedReturn || stream.NegotiatedApplicationProtocol == QualityAndPointer;
             bool files = adaptive || stream.NegotiatedApplicationProtocol == FileCards;
@@ -223,7 +226,8 @@ internal static partial class Pairing
             if (!matches) throw new UnexpectedDevice();
             if (automatic || ports && await BothAgree(stream, trust?.Requested == true, ct))
                 trust!.Commit(device, peerId, controller, identity.Envelope, peer);
-            return new(stream, host, peerId, cert, peer, audio, video, mapped, pairs, desktop, ports, desk, files, adaptive, mappedReturn, sessionId, mediaRetry);
+            return new(stream, host, peerId, cert, peer, audio, video, mapped, pairs, desktop, ports, desk, files,
+                adaptive, mappedReturn, sessionId, mediaRetry, parallelMedia);
         }
         catch { stream.Dispose(); cert.Dispose(); throw; }
     }
@@ -354,7 +358,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
     {
         lock (gate)
         {
-            if (!controller || closed || active != 0 || pending != 0 || video.Busy ||
+            if (!controller || closed || active != 0 || pending != 0 || VideoBlocksInput ||
                 crossing is Crossing edge && !AllowsEdge(edge)) return 0;
             askedAt = Environment.TickCount64;
             route = crossing;
@@ -471,7 +475,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                         break;
                     }
                     long entering = Stopwatch.GetTimestamp();
-                    if (video.Busy || requested is Crossing next &&
+                    if (VideoBlocksInput || requested is Crossing next &&
                         (!AllowsEdge(next) || !input.Enter(next, edgeRoutes.At(next.Reverse, next.RouteId))))
                     {
                         Trace?.Record(HandoffStep.Declined, this, serial, requested?.Reverse ?? Edge.Off, entering);

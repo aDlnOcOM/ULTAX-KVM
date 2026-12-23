@@ -11,6 +11,30 @@ internal static partial class SelfTest
     private static async Task CheckVideo()
     {
         CheckQuality();
+        int polls = 0;
+        Verify(ScreenCapture.ReadUntilReady(() => ++polls < 4 ? 2 : 1, CancellationToken.None) == 1 && polls == 4,
+            "busy GPU readback retries the same frame");
+        using (var stop = new CancellationTokenSource())
+        {
+            try
+            {
+                ScreenCapture.ReadUntilReady(() => { stop.Cancel(); return 2; }, stop.Token);
+                throw new InvalidOperationException("GPU cancellation ignored");
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+        try
+        {
+            ScreenCapture.ReadUntilReady(() => 2, CancellationToken.None, 0);
+            throw new InvalidOperationException("GPU timeout ignored");
+        }
+        catch (VideoFailure e) when (e.Message.Contains("GPU")) { }
+        Verify(true, "GPU wait supports cancellation and reports a device timeout separately from the video port");
+        var localTest = await ScreenCapture.Check(Display.Pattern, 720, 0, CancellationToken.None);
+        Verify(localTest is { Width: 1280, Height: 720, Mode: VideoMode.Jpeg, Bytes: > 0 },
+            "offline source check encodes one 720p JPEG frame without a link");
+        var localAuto = await ScreenCapture.Check(Display.Pattern, 720, -1, CancellationToken.None);
+        Verify(localAuto.Bytes > 0 && localAuto.Width == 1280, $"local automatic codec probe · {localAuto.Mode}");
         var screens = VideoDevice.List();
         Verify(screens.All(s => !s.Test && s.Width > 0 && s.Height > 0 && s.Name.Length > 0) &&
             VideoDevice.UltaxHasAdapter() is 0 or 1 && VideoDevice.UltaxCapture(0, "", 0, 0) == 0 &&

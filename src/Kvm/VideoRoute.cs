@@ -22,6 +22,8 @@ internal sealed partial class Link
     private CancellationTokenSource? videoLease;
     private bool videoSupported;
     internal bool SupportsAdaptive { get; init; }
+    internal bool SupportsParallelMedia { get; init; }
+    internal bool VideoBlocksInput => !SupportsParallelMedia && Video.Busy;
     internal event Action? VideoChanged;
     internal VideoRoute Video { get { lock (gate) return video; } }
     internal void EnableVideo(bool supported) { lock (gate) videoSupported = supported; }
@@ -58,7 +60,7 @@ internal sealed partial class Link
         {
             var next = new VideoRoute(lastVideo + 1, width, height);
             if (!controller || !videoSupported || closed || video.Busy || !next.Valid || !SupportsAdaptive && !next.FullHd ||
-                active != 0 || pending != 0) return false;
+                !SupportsParallelMedia && (active != 0 || pending != 0)) return false;
             lastVideo = next.Id;
             Queue(new(Op.VideoOffer, next.Id, width, height));
             SetVideo(next);
@@ -66,11 +68,12 @@ internal sealed partial class Link
         }
     }
 
-    internal bool AcceptVideo(VideoRoute offer)
+    internal bool AcceptVideo(VideoRoute offer, bool localApproval = false)
     {
         lock (gate)
         {
-            if (controller || closed || active != 0 || !offer.Busy || offer.Accepted || offer != video) return false;
+            if (controller || closed || !offer.Busy || offer.Accepted || offer != video) return false;
+            if (SupportsParallelMedia ? !localApproval : active != 0) return false;
             Queue(offer.Hello);
             SetVideo(offer with { Accepted = true });
             return !closed;
@@ -99,7 +102,8 @@ internal sealed partial class Link
         {
             lastVideo = frame.Id;
             var offer = new VideoRoute(frame.Id, frame.X, frame.Y);
-            if (active != 0 || video.Busy || !offer.Valid || !SupportsAdaptive && !offer.FullHd) Queue(new(Op.VideoStop, frame.Id));
+            if (!SupportsParallelMedia && active != 0 || video.Busy || !offer.Valid || !SupportsAdaptive && !offer.FullHd)
+                Queue(new(Op.VideoStop, frame.Id));
             else SetVideo(offer);
         }
         else if (frame.Id == video.Id && frame.Kind == Op.VideoStop) RevokeVideo();

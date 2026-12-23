@@ -53,13 +53,25 @@ public partial class MainWindow
             if (session != link) return;
             var next = session.Audio;
             if (next == currentRoute) return;
-            if (currentRoute.Live && audioNotice.Length == 0) audioNotice = "Передача остановлена.";
-            if (currentRoute.Waiting && next.Local == AudioMode.Off && audioNotice.Length == 0)
+            if (next.Peer != AudioMode.Off && next.Local == AudioMode.Off)
+            {
+                audioNotice = "";
+                if (device != null && !loadingDevices && !testingOutput && session.ResumeAudio(next)) return;
+                if (!IsVisible) tray?.Notify("Запрос системного звука. Откройте раздел «Звук» на этом ПК.");
+            }
+            else if (currentRoute.Live && audioNotice.Length == 0) audioNotice = "Передача остановлена.";
+            else if (currentRoute.Waiting && next.Local == AudioMode.Off && audioNotice.Length == 0)
                 audioNotice = "Время ожидания истекло. Включите звук ещё раз.";
             currentRoute = next;
             sound = null;
             ShowTransmitting(false);
             soundTimer.Stop();
+            if (next.Live && device == null)
+            {
+                audioNotice = "Звуковой выход недоступен. Выберите выход и повторите запрос.";
+                session.ChooseAudio(AudioMode.Off);
+                return;
+            }
             if (next.Live && device != null)
             {
                 audioNotice = "";
@@ -146,22 +158,25 @@ public partial class MainWindow
         link?.ChooseAudio(AudioMode.Off);
     }
 
-    private void BeginSound(AudioMode mode)
+    private void BeginSound(AudioMode mode, AudioRoute expected)
     {
         if (link == null || device == null) return;
         pickingDevice = false;
         audioNotice = "";
-        if (!link.ChooseAudio(mode))
-            Footer.Text = "Сначала завершите удалённое управление. Разрешите звук на этом ПК.";
+        if (!link.ChooseAudio(mode, localApproval: true, expected: expected))
+            Footer.Text = !link.SupportsParallelMedia && !controller && link.Active
+                ? "Для запуска звука во время управления обновите ULTAX на обоих ПК."
+                : "Запрос звука изменился. Проверьте направление и повторите выбор.";
     }
 
     private void UpdateAudioBadge()
     {
         var state = link?.Audio ?? default;
-        AudioBadge.Visibility = state.Local == AudioMode.Off ? Visibility.Collapsed : Visibility.Visible;
-        AudioBadge.Content = state.Waiting ? "Звук · ожидание" :
+        AudioBadge.Visibility = state.Local == AudioMode.Off && state.Peer == AudioMode.Off ? Visibility.Collapsed : Visibility.Visible;
+        AudioBadge.Content = state.Local == AudioMode.Off ? "Запрос звука" : state.Waiting ? "Звук · ожидание" :
             state.Local == AudioMode.Send ? "Звук →" : muted ? "Без звука" : "Звук ←";
-        AutomationProperties.SetName(AudioBadge, state.Local == AudioMode.Send ? "Передача звука" : "Приём звука");
+        AutomationProperties.SetName(AudioBadge, state.Local == AudioMode.Off ? "Запрос звука" :
+            state.Local == AudioMode.Send ? "Передача звука" : "Приём звука");
     }
 
     private void UpdateSoundMeter()
@@ -232,7 +247,7 @@ public partial class MainWindow
                 : "На втором ПК нажмите «Передавать звук». Ожидание до 90 секунд.";
         }
         if (route.Peer == AudioMode.Send) return "Второй ПК предлагает передать звук. Выберите выход и нажмите «Слушать второй ПК».";
-        if (route.Peer == AudioMode.Listen) return "Второй ПК ожидает разрешения. Передача включает все звуки выбранного выхода.";
+        if (route.Peer == AudioMode.Listen) return "Второй ПК запрашивает звук. Нажмите «Передавать звук», чтобы передать все звуки выбранного выхода.";
         return "При передаче второй ПК слышит все звуки выбранного выхода, включая звонки и уведомления. Микрофон не используется.";
     }
 
@@ -258,8 +273,33 @@ public partial class MainWindow
         else if (link == null) AddButton(choices, "Подключить ПК", () => Switch(View.Connection), true);
         else
         {
-            AddButton(choices, "Слушать второй ПК", () => BeginSound(AudioMode.Listen), true).IsEnabled = canStart;
-            AddButton(choices, "Передавать звук", () => BeginSound(AudioMode.Send)).IsEnabled = canStart;
+            bool sendRequested = state.Peer == AudioMode.Listen;
+            AddMediaButton(choices, "Слушать второй ПК", () => BeginSound(AudioMode.Listen, state), !sendRequested).IsEnabled = canStart;
+            AddMediaButton(choices, "Передавать звук", () => BeginSound(AudioMode.Send, state), sendRequested).IsEnabled = canStart;
+            if (!controller && link.SupportsParallelMedia)
+                AddMediaHint(route, "Подтвердите направление мышью или клавиатурой этого ПК. Управление останется активным.");
+        }
+
+        if (link is { Controller: false, SupportsParallelMedia: true } session)
+        {
+            if (session.RepeatAudio != AudioMode.Off)
+            {
+                string direction = session.RepeatAudio == AudioMode.Send ? "передачу" : "приём";
+                AddMediaHint(route, $"До отключения второй ПК может повторно включать {direction} звука. Остановка на этом ПК отменит разрешение.");
+                AddButton(Row(route), "Отозвать разрешение на повтор", () =>
+                {
+                    session.RevokeAudioRepeat();
+                    Switch(View.Sound);
+                });
+            }
+            else if (state.Live)
+            {
+                AddMediaHint(route, "Можно разрешить второму ПК повторно включать звук в этом направлении до отключения.");
+                AddMediaButton(Row(route), "Разрешить повтор до отключения", () =>
+                {
+                    if (session.PermitAudioRepeat(state, true)) Switch(View.Sound);
+                });
+            }
         }
 
         if (busy)
@@ -330,6 +370,7 @@ public partial class MainWindow
         {
             void SelectOutput(string? pinned)
             {
+                if (pinned != pinnedOutput) link?.RevokeAudioRepeat();
                 pinnedOutput = pinned;
                 device = SoundDevice.Resolve(devices, pinned);
                 SaveOptions();
@@ -382,15 +423,24 @@ public partial class MainWindow
 
     private void PreviewSound(int page)
     {
-        controller = true;
+        controller = page < 58;
         peerName = "LAPTOP-B";
         protocol = "TLS 1.3";
         device = new SoundDevice("example", "Наушники (USB Audio)", true);
         devices = [device, new("second", "Динамики (HD Audio)", false)];
-        link = new Link(true, new DesktopInput());
+        link = new Link(controller, new DesktopInput()) { SupportsParallelMedia = true };
         soundCapable = true;
         link.EnableAudio(true);
-        if (page != 16) link.ChooseAudio(page == 17 ? AudioMode.Send : AudioMode.Listen);
+        if (page >= 58)
+        {
+            link.Receive(new(Op.AudioChoice, 1, (int)AudioMode.Listen));
+            if (page == 59)
+            {
+                link.ChooseAudio(AudioMode.Send, true);
+                demoSound = true;
+            }
+        }
+        else if (page != 16) link.ChooseAudio(page == 17 ? AudioMode.Send : AudioMode.Listen);
         if (page is 14 or 17)
         {
             link.Receive(new(Op.AudioChoice, 1, page == 14 ? 1 : 2));

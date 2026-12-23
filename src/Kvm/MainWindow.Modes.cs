@@ -54,7 +54,16 @@ public partial class MainWindow
         if (session is not { Controller: true } || source == null || !videoSupported) return;
         if (session.Video.Busy) { StopVideo(); return; }
         if (DisplayPending) { StopTransition(); return; }
-        if (starting || currentVideo.Busy) return;
+        if (starting || currentVideo.Busy || sourceCheck != null) return;
+
+        // A normal screen or test pattern does not change desktop geometry.
+        // Keep the existing foreground input surface and its held keys.
+        if (session.SupportsParallelMedia && source.Screen != null)
+        {
+            chosenScreen = source.Screen;
+            BeginVideo();
+            return;
+        }
 
         using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         waitingKeys = wait;
@@ -188,7 +197,7 @@ public partial class MainWindow
     private void RenderQuickMode()
     {
         var panel = Section("Быстрое переключение", quickSource == null
-            ? $"Назначьте источник для {ModeShortcut} до конца сеанса. Второе нажатие вернёт режим KVM."
+            ? $"Назначьте источник для {ModeShortcut} до конца сеанса. Второе нажатие завершит показ."
             : $"{ModeShortcut} запрашивает и завершает показ. Подтверждайте каждый запрос на втором ПК.");
         if (quickSource != null)
         {

@@ -146,7 +146,7 @@ public partial class App : Application
         }
         Console.WriteLine("PASS control window layouts (manual and edge).");
         double minimum = double.PositiveInfinity;
-        const int states = 58;
+        const int states = 60;
         Size[] sizes = [new(1120,744), new(952,628), new(853,480), new(500,440)];
         for (int i = 0; i < states * sizes.Length; ++i)
         {

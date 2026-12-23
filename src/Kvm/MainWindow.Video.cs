@@ -19,7 +19,10 @@ public partial class MainWindow
     private Display? chosenScreen;
     private VirtualDisplay? displayLease;
     private CancellationTokenSource? addingDisplay;
+    private CancellationTokenSource? sourceCheck;
     private bool DisplayPending => displayLease != null || addingDisplay != null || waitingKeys != null || CheckingLayout;
+    private bool DisplayBlocksInput => addingDisplay != null || waitingKeys != null || CheckingLayout ||
+        displayLease != null && link?.SupportsParallelMedia != true;
     private int resolution, videoMbps = -1;
     private VideoState? activeFormat;
     private VideoLimit? liveLimit;
@@ -62,6 +65,7 @@ public partial class MainWindow
 
     private void VideoDisplaysChanged()
     {
+        sourceCheck?.Cancel();
         if (addingDisplay != null || checking != null) return;
         if (CheckingLayout)
         {
@@ -89,6 +93,11 @@ public partial class MainWindow
         displayLease = null;
         chosenScreen = null;
         if (plan == null) return;
+        if (link is { Controller: true } session)
+        {
+            session.Return();
+            control?.Close();
+        }
         try { if (plan.Attached) DesktopEdge.ReturnCursor(plan); }
         catch (Exception e) when (e is IOException or DllNotFoundException or EntryPointNotFoundException) { }
         finally { plan.Detach(); }
@@ -195,7 +204,9 @@ public partial class MainWindow
                 }
                 _ = StartVideo(session, pair, local, peer, next, chosenScreen);
             }
-            RefreshEdgeTimer();
+            // RefreshEdgeTimer clears pending returns and drop targets. An
+            // independent video transition must leave both untouched.
+            if (!session.SupportsParallelMedia || DisplayPending) RefreshEdgeTimer();
             UpdateVideoBadge();
             if (current is View.Video or View.Home or View.Connection or View.Edges) Switch(current);
             if (current == View.Video) Page.ScrollToTop();
@@ -207,9 +218,40 @@ public partial class MainWindow
         });
     }
 
+    private async Task CheckSource()
+    {
+        if (sourceCheck != null || link?.Video.Busy == true || link?.Controller == false ||
+            chosenScreen is not { Available: true } display || DisplayBlocksInput) return;
+        using var attempt = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        sourceCheck = attempt;
+        Switch(View.Video);
+        string result;
+        try
+        {
+            int ceiling = VideoQuality.Ceiling(resolution, link?.SupportsAdaptive != false);
+            var sample = await ScreenCapture.Check(display, ceiling, videoMbps, attempt.Token);
+            result = sample.Description;
+        }
+        catch (Exception error)
+        {
+            result = error switch
+            {
+                OperationCanceledException => "Проверка отменена или истекло время ожидания.",
+                VideoFailure failure => failure.Message,
+                DllNotFoundException or EntryPointNotFoundException => "Проверьте файл UltaxVideo.dll.",
+                _ => $"Не удалось проверить источник (0x{error.HResult:X8})."
+            };
+        }
+        if (sourceCheck != attempt) return;
+        sourceCheck = null;
+        if (exiting) return;
+        if (display == chosenScreen && link?.Video.Busy != true) videoNotice = result;
+        if (current == View.Video) Switch(current);
+    }
+
     private void BeginVideo()
     {
-        if (link == null || starting || control != null || link.Video.Busy || chosenScreen == null ||
+        if (sourceCheck != null || link == null || starting || control != null && !link.SupportsParallelMedia || link.Video.Busy || chosenScreen == null ||
             addingDisplay != null || waitingKeys != null || CheckingLayout) return;
         LoadScreens();
         if (chosenScreen is not { Available: true } || displayLease != null && displayLease.OwnedTarget(screens) == null)
@@ -217,7 +259,9 @@ public partial class MainWindow
         else
         {
             var size = chosenScreen.Fit(VideoQuality.Ceiling(resolution, link.SupportsAdaptive));
-            videoNotice = link.OfferVideo(size.Width, size.Height) ? "" : "Сначала верните управление на этот ПК.";
+            videoNotice = link.OfferVideo(size.Width, size.Height) ? "" :
+                !link.SupportsParallelMedia && link.Active ? "Для совместной работы показа и KVM обновите оба ПК." :
+                "Не удалось запросить показ. Проверьте подключение и выбранный экран.";
         }
         Switch(View.Video);
     }
@@ -323,7 +367,7 @@ public partial class MainWindow
 
     private void AcceptShow(VideoRoute route, bool fullscreen)
     {
-        if (link?.AcceptVideo(route) == true) fullScreenOffer = fullscreen ? route : default;
+        if (link?.AcceptVideo(route, localApproval: true) == true) fullScreenOffer = fullscreen ? route : default;
     }
 
     private void ShowViewer(Link session, VideoRoute route, BitmapSource first)
@@ -336,7 +380,7 @@ public partial class MainWindow
             Width = Math.Min(1120, SystemParameters.WorkArea.Width),
             Height = Math.Min(700, SystemParameters.WorkArea.Height),
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
-            Background = Brushes.Black, Content = picture
+            Background = Brushes.Black, Content = picture, ShowActivated = !session.Active
         };
         void SetFullScreen(bool enter)
         {
@@ -347,6 +391,7 @@ public partial class MainWindow
         }
         window.PreviewKeyDown += (_, args) =>
         {
+            if (session.Active && !MediaConsent.FromLocalDevice()) return;
             if (args.Key == Key.Escape) { session.StopVideo(route.Id); args.Handled = true; }
             if (args.Key != Key.F11 || args.IsRepeat) return;
             args.Handled = true;
@@ -374,8 +419,7 @@ public partial class MainWindow
             var panel = presentingBar;
             presentingBar = null;
             panel?.Close();
-            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-            Activate();
+            Reopen();
             Switch(View.Video);
         });
         AddButton(row, "Отклонить", () => session.StopVideo(route.Id));
@@ -431,6 +475,8 @@ public partial class MainWindow
 
     private void ClearVideo()
     {
+        sourceCheck?.Cancel();
+        sourceCheck = null;
         CloseVideoWindows();
         UnbindMode();
         fullScreenOffer = default;
@@ -472,14 +518,24 @@ public partial class MainWindow
             return;
         }
         var route = link?.Video ?? default;
+        if (sourceCheck is { } check && !route.Busy)
+        {
+            var test = Section("Локальная проверка", $"Получаем и кодируем один кадр · {chosenScreen?.Label}. Кадр не сохраняется и не передаётся.");
+            AddButton(Row(test), "Отменить проверку", check.Cancel);
+            return;
+        }
         if (route.Busy)
         {
             string title = !route.Accepted ? controller ? "Ожидание второго ПК" : "Запрос от " + peerName :
                 !videoReady ? "Подключение видео…" : controller ? "Показ на " + peerName : "Экран от " + peerName;
-            var state = Section(title, !route.Accepted ? controller
+            bool parallel = link?.SupportsParallelMedia == true && !DisplayBlocksInput;
+            string description = !route.Accepted ? controller
                 ? "На втором ПК откройте «Трансляция» и выберите режим просмотра. Запрос действует 90 секунд."
-                : "Выберите режим просмотра. Для выхода нажмите Esc. Ваш экран останется доступен только на этом ПК."
-                : $"Управление через KVM приостановлено. Для остановки показа на этом ПК нажмите {Shortcut}.");
+                : "Выберите режим просмотра мышью или клавиатурой этого ПК. Ваш экран останется доступен только на этом ПК."
+                : "Для завершения нажмите «Остановить показ».";
+            var state = Section(title, description + (parallel ? " Управление и переходы между ПК доступны." :
+                DisplayPending ? " Переходы приостановлены на время изменения экранов." :
+                " Для совместной работы показа и KVM обновите ULTAX на обоих ПК."));
             var line = Text("");
             line.Foreground = Paint.B("#F2C681");
             line.Margin = new(0,15,0,0);
@@ -504,8 +560,8 @@ public partial class MainWindow
             var buttons = Row(state);
             if (!controller && !route.Accepted)
             {
-                AddButton(buttons, "В окне", () => AcceptShow(route, false), true);
-                AddButton(buttons, "На весь экран", () => AcceptShow(route, true));
+                AddMediaButton(buttons, "В окне", () => AcceptShow(route, false), true);
+                AddMediaButton(buttons, "На весь экран", () => AcceptShow(route, true));
             }
             AddButton(buttons, route.Accepted ? "Остановить показ" : controller ? "Отменить запрос" : "Отклонить",
                 () => link?.StopVideo(route.Id), route.Accepted);
@@ -553,8 +609,10 @@ public partial class MainWindow
         }
         var options = Row(limits);
         AddButton(options, "Обновить", () => { videoNotice = ""; LoadScreens(); Switch(View.Video); });
+        AddButton(options, "Проверить источник", () => _ = CheckSource()).IsEnabled = chosenScreen?.Available == true;
         if (link == null) AddButton(options, "Подключить ПК", () => Switch(View.Connection), true);
         else AddButton(options, "Начать показ", BeginVideo, true).IsEnabled = chosenScreen?.Available == true;
+        AddMediaHint(limits, "«Проверить источник» кодирует один кадр на этом ПК без сохранения и отправки.");
 
         if (link != null && displayLease == null) RenderQuickMode();
 
@@ -683,7 +741,7 @@ public partial class MainWindow
         controller = page != 19;
         peerName = controller ? "LAPTOP-B" : "DESKTOP-A";
         protocol = "TLS 1.3";
-        link = new Link(controller, new DesktopInput()) { SupportsAdaptive = page != 24 };
+        link = new Link(controller, new DesktopInput()) { SupportsAdaptive = page != 24, SupportsParallelMedia = page != 24 };
         link.EnableVideo(true);
         videoSupported = true;
         screens = [new(1, 2560, 1440, 1, "DISPLAY1", "Основной монитор", "1"),

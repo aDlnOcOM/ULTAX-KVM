@@ -24,6 +24,8 @@ struct Capture {
     capture::GraphicsCaptureSession session{nullptr};
     std::shared_ptr<std::atomic_bool> lost = std::make_shared<std::atomic_bool>(false);
     UINT width{}, height{};
+    bool copying{};
+    static constexpr int pending = 2;
 
     ~Capture()
     {
@@ -49,19 +51,22 @@ struct Capture {
 
     int next(BYTE* dest, UINT capacity)
     {
-        if (!dest || capacity != width * height * 4 || lost->load()) return -1;
+        if (!dest || capacity != width * height * 4) return E_INVALIDARG;
+        if (lost->load()) return RO_E_CLOSED;
+        if (copying) return readback(dest);
         auto frame = pool.TryGetNextFrame();
         if (!frame) return 0;
         if (auto fresh = pool.TryGetNextFrame()) { frame.Close(); frame = fresh; }
         auto size = frame.ContentSize();
-        if (size.Width != static_cast<int>(width) || size.Height != static_cast<int>(height)) return -1;
+        if (size.Width != static_cast<int>(width) || size.Height != static_cast<int>(height)) return E_BOUNDS;
         using Access = ::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess;
         auto access = frame.Surface().as<Access>();
         winrt::com_ptr<ID3D11Texture2D> surface;
         winrt::check_hresult(access->GetInterface(__uuidof(ID3D11Texture2D), surface.put_void()));
         D3D11_TEXTURE2D_DESC desc{};
         surface->GetDesc(&desc);
-        if (desc.Width != width || desc.Height != height || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) return -1;
+        if (desc.Width != width || desc.Height != height || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM)
+            return DXGI_ERROR_UNSUPPORTED;
         if (!staging) {
             desc.BindFlags = desc.MiscFlags = 0;
             desc.Usage = D3D11_USAGE_STAGING;
@@ -69,12 +74,25 @@ struct Capture {
             winrt::check_hresult(gpu->CreateTexture2D(&desc, nullptr, staging.put()));
         }
         context->CopyResource(staging.get(), surface.get());
+        frame.Close();
+        copying = true;
+        int result = readback(dest);
+        if (result == pending) context->Flush();
+        return result;
+    }
+
+    // Keep the same staging texture until the copy completes. The caller
+    // can cancel or time out between attempts without waiting inside Map.
+    int readback(BYTE* dest)
+    {
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        winrt::check_hresult(context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
+        auto hr = context->Map(staging.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return pending;
+        winrt::check_hresult(hr);
         for (UINT y = 0; y < height; ++y)
             memcpy(dest + y * width * 4, static_cast<BYTE*>(mapped.pData) + y * mapped.RowPitch, width * 4);
         context->Unmap(staging.get(), 0);
-        frame.Close();
+        copying = false;
         return 1;
     }
 };

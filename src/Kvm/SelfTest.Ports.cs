@@ -98,10 +98,12 @@ internal static partial class SelfTest
         var sink = new FakeInput();
         using var a = new Link(true, new FakeInput(), mappedEdges: true, edgePairs: true, desktop: true)
             { MediaPorts = plan, ControlPort = spare, SupportsDesk = true, SupportsFiles = true, SupportsAdaptive = true,
+                SupportsParallelMedia = left.Pair.SupportsParallelMedia,
                 SupportsMappedReturn = left.Pair.SupportsMappedReturn, SessionId = left.Pair.SessionId,
                 SupportsMediaRetry = left.Pair.SupportsMediaRetry };
         using var b = new Link(false, sink, mappedEdges: true, edgePairs: true, desktop: true)
             { MediaPorts = plan, ControlPort = spare, SupportsDesk = true, SupportsFiles = true, SupportsAdaptive = true,
+                SupportsParallelMedia = right.SupportsParallelMedia,
                 SupportsMappedReturn = right.SupportsMappedReturn, SessionId = right.SessionId,
                 SupportsMediaRetry = right.SupportsMediaRetry };
         foreach (var side in new[] { a, b })
@@ -117,8 +119,12 @@ internal static partial class SelfTest
             if (!extended) await CheckVariableVideo(left.Pair, right, ct);
             await CheckFiles(a, b, left.Pair, right, sink, port, extended, ct);
             if (!extended) await CheckSensitivityNetwork(a, b, sink, ct);
+            int grant = a.Request();
+            await Until(() => a.Active && b.Active, ct);
+            Verify(a.SupportsParallelMedia && b.SupportsParallelMedia && grant > 0, "protocol 15 allows independent KVM and media");
             a.ChooseAudio(AudioMode.Listen);
-            b.ChooseAudio(AudioMode.Send);
+            Verify(!b.ChooseAudio(AudioMode.Send) && b.ChooseAudio(AudioMode.Send, localApproval: true),
+                "B can start system audio with local approval during an active grant");
             await Until(() => a.Audio.Live && b.Audio.Live, ct);
             int audioPort = Number(soundBusy);
             var client = Pairing.OpenAudio(left.Pair, true, a.Audio, ip, ip, ct, audioPort, a);
@@ -129,7 +135,8 @@ internal static partial class SelfTest
                 "busy audio port switches to an authenticated reserve distinct from control");
             a.OfferVideo(1280, 720);
             await Until(() => b.Video.Busy, ct);
-            b.AcceptVideo(b.Video);
+            Verify(!b.AcceptVideo(b.Video) && b.AcceptVideo(b.Video, localApproval: true),
+                "B requires local video approval even during an active grant");
             await Until(() => a.Video.Accepted, ct);
             int videoPort = Number(videoBusy);
             // The first B-side listener is outside A's approved list. A must
@@ -150,12 +157,15 @@ internal static partial class SelfTest
             await audioA.ReadExactlyAsync(probe.AsMemory(0, 1), ct);
             await videoB.ReadExactlyAsync(probe.AsMemory(1, 1), ct);
             Verify(probe.SequenceEqual(new byte[] { 33, 48 }), "audio and video traffic reaches only the intended peer channel");
+            Verify(a.Current.Id == grant && b.Current.Id == grant, "media negotiation and reserve selection preserve the input grant");
+            await CheckParallelVideo(a, b, sink, videoA, videoB, audioA, audioB, ct);
             int previous = a.Video.Id;
             a.StopVideo(previous);
             await Until(() => !b.Video.Busy, ct);
+            Verify(a.Active && b.Active && b.Audio.Live, "stopping a stream preserves the next grant and sound");
             a.OfferVideo(1280, 720);
             await Until(() => b.Video.Busy, ct);
-            b.AcceptVideo(b.Video);
+            b.AcceptVideo(b.Video, localApproval: true);
             await Until(() => a.Video.Accepted, ct);
             a.Receive(new(Op.VideoEndpoint, previous, 0, videoSpare));
             var pending = a.WaitEndpoint(a.Video.Hello, videoPort, ct);
@@ -174,9 +184,7 @@ internal static partial class SelfTest
             catch (ChannelPortError) { }
             a.StopVideo(a.Video.Id);
             await Until(() => !b.Video.Busy, ct);
-            a.Request();
-            await Until(() => a.Active && b.Active, ct);
-            Verify(a.Audio.Live && b.Audio.Live, "failed video allocation leaves input and existing sound connected");
+            Verify(a.Active && b.Active && a.Audio.Live && b.Audio.Live, "failed video allocation leaves input and existing sound connected");
         }
         finally
         {

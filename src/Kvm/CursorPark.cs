@@ -31,7 +31,7 @@ internal sealed class CursorPark
 
     internal CursorPark() => watch.Tick += (_, _) =>
     {
-        if (owner is not { Active: false, IsClosed: false } session || session.Video.Busy ||
+        if (owner is not { Active: false, IsClosed: false } session || session.VideoBlocksInput ||
             DesktopInput.GetForegroundWindow() != parked.Foreground ||
             DesktopEdge.CursorState() is not { } c || c.X != parked.X || c.Y != parked.Y ||
             c.Cursor != 0 || DesktopInput.UltaxDesktopReady() == 0 || DesktopInput.ModifiersHeld()) Clear();
@@ -48,7 +48,7 @@ internal sealed class CursorPark
         var offer = pending;
         Clear();
         if (active || offer is not Offer point) return;
-        bool hidden = !session.IsClosed && !session.Active && !session.Video.Busy && (!session.SupportsDesk || session.Edges.Ready) &&
+        bool hidden = !session.IsClosed && !session.Active && !session.VideoBlocksInput && (!session.SupportsDesk || session.Edges.Ready) &&
             DesktopEdge.Free && TryHide(point);
         if (hidden)
         {

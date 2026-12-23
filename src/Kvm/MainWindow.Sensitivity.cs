@@ -16,7 +16,7 @@ public partial class MainWindow
         {
             session.ConfigurePointer(DefaultSpeed, monitorSpeeds);
             if (!previewOnly && !paused && control == null && !session.Active &&
-                !session.Video.Busy && !DisplayPending && session.Desk.A is { Length: > 0 } screens &&
+                !session.VideoBlocksInput && !DisplayBlocksInput && session.Desk.A is { Length: > 0 } screens &&
                 screens.Any(s => monitorSpeeds.GetValueOrDefault(s.Token, 100) != 100))
             {
                 localPointer ??= new();

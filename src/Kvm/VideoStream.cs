@@ -40,7 +40,7 @@ internal static class VideoDevice
     [DllImport("UltaxVideo")] internal static extern SafeFileHandle UltaxAttach();
     [DllImport("UltaxVideo")] internal static extern int UltaxHasAdapter();
     [DllImport("UltaxVideo")] private static extern int UltaxScreensV2([Out] Screen[] screens, int count);
-    [DllImport("UltaxVideo", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DllImport("UltaxVideo", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     internal static extern nint UltaxCapture(nint monitor, string path, int width, int height);
     [DllImport("UltaxVideo")] internal static extern int UltaxReadCapture(nint capture, [Out] byte[] buffer, int capacity);
     [DllImport("UltaxVideo")] internal static extern void UltaxEndCapture(nint capture);
@@ -162,10 +162,7 @@ internal static class VideoStream
             repaint = true;
         }
         ct.ThrowIfCancellationRequested();
-        nint capture = display.Test ? 0 :
-            VideoDevice.UltaxCapture(display.Handle, display.Path, display.Width, display.Height);
-        if (!display.Test && capture == 0)
-            throw new VideoFailure("Захват недоступен. Проверьте экран и разрешения Windows.");
+        nint capture = display.Test ? 0 : ScreenCapture.Open(display);
         try
         {
             var timer = Stopwatch.StartNew();
@@ -180,9 +177,9 @@ internal static class VideoStream
                 long timestamp = Stopwatch.GetTimestamp();
                 int result = 1;
                 if (display.Test) DrawPattern(pixels, width, height, sequence);
-                else result = VideoDevice.UltaxReadCapture(capture, pixels, pixels.Length);
-                if (result < 0 || !started && result == 0 && start >= 5000)
-                    throw new VideoFailure("Экран недоступен. Обновите список экранов.");
+                else result = ScreenCapture.Read(capture, pixels, ct);
+                if (!started && result == 0 && start >= 5000)
+                    throw ScreenCapture.NoFrame();
                 if (result > 0 || repaint || started && start - lastSent >= 1000)
                 {
                     ReadOnlyMemory<byte> data = default;

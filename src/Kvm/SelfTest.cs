@@ -251,6 +251,7 @@ internal static partial class SelfTest
         await CheckPorts();
         await CheckTrust();
         CheckAudio();
+        CheckMediaConsent();
         await CheckVideo();
         CheckCodecs();
         CheckClipboardConflicts();

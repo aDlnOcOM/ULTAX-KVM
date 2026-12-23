@@ -64,7 +64,7 @@ public partial class MainWindow
             !window.ApplyBindings(KeyBindings.Default))
             throw new InvalidOperationException("Shortcut fields did not preserve the previous assignments.");
         Console.WriteLine("PASS WPF custom shortcuts, duplicate rollback, profile snapshot and reset");
-        using var a = new Link(true, new SelfTest.FakeInput());
+        using var a = new Link(true, new SelfTest.FakeInput()) { SupportsParallelMedia = true };
         a.EnableVideo(true);
         window.link = a;
         window.controller = window.videoSupported = true;
@@ -88,6 +88,15 @@ public partial class MainWindow
         var token = a.VideoToken(a.Video);
         Toggle();
         if (a.Video.Busy || !token.IsCancellationRequested) throw new InvalidOperationException("Stop failed");
+        int grant = a.Request();
+        a.Receive(new(Op.Grant, grant));
+        Toggle();
+        if (!a.Video.Busy || a.VideoBlocksInput || window.DisplayBlocksInput || a.Current.Id != grant)
+            throw new InvalidOperationException("Hotkey took away input");
+        Toggle();
+        if (a.Video.Busy || a.Current.Id != grant) throw new InvalidOperationException("Hotkey released a grant");
+        a.Return();
+        Console.WriteLine("PASS WPF quick show starts and stops without giving up an active grant");
         window.Cancel("");
         if (window.quickSource != null || window.hotkeys.HasInput) throw new InvalidOperationException("Stale hotkey");
         using var b = new Link(false, new SelfTest.FakeInput());
@@ -97,6 +106,14 @@ public partial class MainWindow
         window.videoSupported = true;
         b.Receive(new(Op.VideoOffer, 1, 1280, 720));
         var first = b.Video;
+        window.Switch(View.Video);
+        var consent = window.Body.Children.OfType<Border>().Select(x => (StackPanel)x.Child)
+            .SelectMany(x => x.Children.OfType<WrapPanel>()).SelectMany(x => x.Children.OfType<Button>())
+            .Single(x => x.Content as string == "В окне");
+        Click(consent);
+        if (b.Video.Accepted || !window.Footer.Text.Contains("этого ПК"))
+            throw new InvalidOperationException("Unattributed click approved video");
+        Console.WriteLine("PASS an unattributed WPF click cannot approve a video offer on B");
         window.AcceptShow(first, true);
         if (!b.Video.Accepted || window.fullScreenOffer != first) throw new InvalidOperationException("Fullscreen");
         b.StopVideo(first.Id);

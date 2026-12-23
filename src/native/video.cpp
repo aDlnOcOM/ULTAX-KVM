@@ -118,8 +118,12 @@ try {
 // Calls for a capture session stay on one dedicated MTA thread.
 API Capture* UltaxCapture(HMONITOR monitor, const wchar_t* path, UINT w, UINT h) noexcept
 {
-    if (!monitor || !path || !path[0] || !w || !h || w > 4096 || h > 4096 || w * h > 4096 * 2160) return nullptr;
-    if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return nullptr;
+    if (!monitor || !path || !path[0] || !w || !h || w > 4096 || h > 4096 || w * h > 4096 * 2160) {
+        SetLastError(static_cast<DWORD>(E_INVALIDARG));
+        return nullptr;
+    }
+    auto hr = RoInitialize(RO_INIT_MULTITHREADED);
+    if (FAILED(hr)) { SetLastError(static_cast<DWORD>(hr)); return nullptr; }
     try {
         auto capture = std::make_unique<Capture>();
         if (!capture::GraphicsCaptureSession::IsSupported()) throw winrt::hresult_not_implemented();
@@ -137,12 +141,18 @@ API Capture* UltaxCapture(HMONITOR monitor, const wchar_t* path, UINT w, UINT h)
             }
         }
         throw winrt::hresult_invalid_argument();
-    } catch (...) { RoUninitialize(); return nullptr; }
+    } catch (const winrt::hresult_error& error) {
+        hr = error.code().value;
+    } catch (...) { hr = E_FAIL; }
+    RoUninitialize();
+    SetLastError(static_cast<DWORD>(hr));
+    return nullptr;
 }
 
 API int UltaxReadCapture(Capture* capture, BYTE* data, UINT size) noexcept
-try { return capture ? capture->next(data, size) : -1; }
-catch (...) { return -1; }
+try { return capture ? capture->next(data, size) : E_INVALIDARG; }
+catch (const winrt::hresult_error& error) { return error.code().value; }
+catch (...) { return E_FAIL; }
 
 API void UltaxEndCapture(Capture* capture) noexcept
 {

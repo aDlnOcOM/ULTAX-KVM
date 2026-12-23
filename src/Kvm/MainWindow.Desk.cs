@@ -34,7 +34,7 @@ public partial class MainWindow
         }
         var a = state.A!;
         var b = state.B!;
-        bool edit = owner && session?.Active != true && !DisplayPending && session?.Video.Busy != true;
+        bool edit = owner && session?.Active != true && !DisplayBlocksInput && session?.VideoBlocksInput != true;
         bool allowSavedSize = session?.SupportsMappedReturn == true;
         bool changed = owner && savedDesk != null && savedDesk.Restore(a, b, allowSavedSize) == null;
         var applied = session == null ? savedDesk : state.Plan?.Map;

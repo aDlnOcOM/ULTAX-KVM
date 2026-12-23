@@ -55,7 +55,7 @@ internal sealed class VideoNegotiation : IDisposable
         Mode = VideoMode.Jpeg;
     }
 
-    private ReadOnlyMemory<byte> TryEncoder(VideoRoute route, int mbps, CancellationToken token)
+    internal ReadOnlyMemory<byte> TryEncoder(VideoRoute route, int mbps, CancellationToken token)
     {
         if (mbps == 0 || route.Width % 2 != 0 || route.Height % 2 != 0) return default;
         int count = H264.HardwareCount();

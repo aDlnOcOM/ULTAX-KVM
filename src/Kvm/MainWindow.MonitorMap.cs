@@ -21,7 +21,7 @@ public partial class MainWindow
 
     private void IdentifyMonitors()
     {
-        if (hwnd == 0 || link?.Active == true || DisplayPending || link?.Video.Busy == true) return;
+        if (hwnd == 0 || link?.Active == true || DisplayBlocksInput || link?.VideoBlocksInput == true) return;
         CloseMonitorLabels();
         var currentScreens = DesktopEdge.Inventory();
         if (currentScreens.Length != edgeMap.Screens.Count || !edgeMap.Screens.All(currentScreens.Contains))
@@ -71,7 +71,7 @@ public partial class MainWindow
 
     private void ChooseMonitor(string path, string next = "", Edge? direction = null)
     {
-        if (link?.Active == true || DisplayPending || link?.Video.Busy == true) return;
+        if (link?.Active == true || DisplayBlocksInput || link?.VideoBlocksInput == true) return;
         var map = new EdgeMap(edgeMap.Screens.ToArray(), path, next);
         if (path.Length > 0 && (!map.Valid || map.Selected == null)) return;
         Edge side = direction ?? (edgeMap.HasPair ? Edge.Off : edge);
@@ -140,7 +140,7 @@ public partial class MainWindow
         var routes = edgeMap.Routes(rule, receiving, paired);
         var status = routes.Status;
         var track = routes.First;
-        bool locked = link?.Active == true || link?.Video.Busy == true || DisplayPending;
+        bool locked = link?.Active == true || link?.VideoBlocksInput == true || DisplayBlocksInput;
         string hint = paired ? receiving
             ? "Оба зелёных края возвращают управление на ПК A. Каждый край ведёт на свой монитор."
             : "ПК B находится между выбранными мониторами. Зелёные полосы показывают место перехода."
@@ -190,7 +190,7 @@ public partial class MainWindow
         updateMapStatus = () =>
         {
             var latest = link?.Edges ?? default;
-            text.Text = locked ? "Настройка доступна после возврата в KVM и остановки удалённого ввода." :
+            text.Text = locked ? "Для настройки верните ввод на этот ПК и дождитесь готовности экранов." :
                 paired && link?.SupportsPairs == false ? "Для режима между мониторами обновите оба ПК до 0.1.0." :
                 !edgeMap.Valid ? EdgeProblem(EdgeStatus.Ambiguous, false) :
                 edgeMap.Selected == null ? EdgeProblem(edgePath.Length == 0 ? EdgeStatus.Choose : EdgeStatus.Missing, false) :

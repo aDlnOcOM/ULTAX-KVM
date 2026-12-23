@@ -21,6 +21,7 @@ internal sealed partial class Link
 {
     private bool soundSupported;
     private AudioRoute audio;
+    private AudioMode repeatAudio;
     private CancellationTokenSource? soundLease;
     private long audioRequestedAt;
     internal event Action? AudioChanged;
@@ -54,12 +55,41 @@ internal sealed partial class Link
         AudioChanged?.Invoke();
     }
 
-    internal bool ChooseAudio(AudioMode mode)
+    internal AudioMode RepeatAudio { get { lock (gate) return closed ? AudioMode.Off : repeatAudio; } }
+
+    // A repeat is opt-in on B and scoped to this exact session and direction.
+    internal bool PermitAudioRepeat(AudioRoute expected, bool localApproval)
     {
         lock (gate)
         {
-            if (!soundSupported || closed || !Enum.IsDefined(mode) || mode == audio.Local) return false;
-            if (mode != AudioMode.Off && (audio.Live || !controller && active != 0)) return false;
+            if (!localApproval || closed || controller || !SupportsParallelMedia || audio != expected || !audio.Live)
+                return false;
+            repeatAudio = expected.Local;
+            return true;
+        }
+    }
+
+    internal void RevokeAudioRepeat() { lock (gate) repeatAudio = AudioMode.Off; }
+
+    internal bool ResumeAudio(AudioRoute request)
+    {
+        lock (gate)
+        {
+            if (closed || controller || audio != request || request.Local != AudioMode.Off ||
+                !(request with { Local = repeatAudio }).Live) return false;
+            return ChooseAudio(repeatAudio, localApproval: true);
+        }
+    }
+
+    internal bool ChooseAudio(AudioMode mode, bool localApproval = false, AudioRoute? expected = null)
+    {
+        lock (gate)
+        {
+            if (!soundSupported || closed || !Enum.IsDefined(mode) || mode == audio.Local ||
+                expected.HasValue && expected.Value != audio) return false;
+            if (mode != AudioMode.Off && (audio.Live ||
+                !controller && (SupportsParallelMedia ? !localApproval : active != 0))) return false;
+            if (mode != repeatAudio) repeatAudio = AudioMode.Off;
             bool stopRoute = audio.Live;
             audio = audio with { Local = mode, LocalId = audio.LocalId + 1,
                 Peer = stopRoute ? AudioMode.Off : audio.Peer };

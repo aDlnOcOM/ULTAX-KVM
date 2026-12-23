@@ -70,7 +70,7 @@ public partial class MainWindow
         bool Current() => link == session && target == dropZone && selectedId == sourceId &&
             Selected?.DeviceId == device && session.Access == permission && permission.Send && session.Edges.Ready &&
             session.Desk.Revision == state.Revision && session.Edges.Routes.ById(track.RouteId) == track &&
-            !session.Video.Busy && fileQueue.Count < 8 && !FileCard.Dragging;
+            !session.VideoBlocksInput && fileQueue.Count < 8 && !FileCard.Dragging;
         bool Accept(DragEventArgs e) => Current() && (e.AllowedEffects & DragDropEffects.Copy) != 0 &&
             e.Data.GetDataPresent(DataFormats.FileDrop, false);
         ScreenPoint Location(DragEventArgs e)

@@ -201,8 +201,8 @@ public partial class MainWindow : Window
         if (message == 0x312 && hotkeys.IsInput(w))
         {
             handled = true;
-            if (link?.Video.Busy == true) StopVideo();
-            else if (DisplayPending) StopTransition();
+            if (link?.VideoBlocksInput == true) StopVideo();
+            else if (DisplayBlocksInput) StopTransition();
             else if (!controller) Cancel("Соединение закрыто на этом ПК.");
             else if (sendingDrag != null || receivingDrag != 0) CancelDrag();
             else if (control != null) control.Close();
@@ -243,7 +243,7 @@ public partial class MainWindow : Window
 
     private async void ActionClick(object sender, RoutedEventArgs e)
     {
-        if (link?.Video.Busy == true || DisplayPending) Switch(View.Video);
+        if (link?.VideoBlocksInput == true || DisplayBlocksInput) Switch(View.Video);
         else if (link is { Controller: true }) await StartControl();
         else Switch(View.Connection);
     }
@@ -272,7 +272,8 @@ public partial class MainWindow : Window
         if (home) Dashboard.ScrollToTop();
         Page.Visibility = home ? Visibility.Collapsed : Visibility.Visible;
         bool presenting = link?.Video.Busy == true;
-        ActionText.Text = presenting || DisplayPending ? "К трансляции" : connected ? (controller ? "Управлять ПК" : "Открыть сеанс") :
+        bool exclusive = link?.VideoBlocksInput == true;
+        ActionText.Text = exclusive || DisplayBlocksInput ? "К трансляции" : connected ? (controller ? "Управлять ПК" : "Открыть сеанс") :
             connecting != null ? "К подключению" : "Подключить ПК";
         ActionGlyph.Data = Geometry.Parse(connected || connecting != null ? "M2,8 H14 M9,3 L14,8 9,13" : "M8,2 V14 M2,8 H14");
         AutomationProperties.SetName(Action, ActionText.Text);
@@ -282,20 +283,22 @@ public partial class MainWindow : Window
         ShortcutText.Text = Shortcut;
         bool receiving = connected && !controller;
         UpdateDiagram(receiving);
-        ShortcutAction.Text = presenting ? "Остановить показ" : CheckingLayout ? "К проверке" :
-            DisplayPending ? "Отменить переход" :
+        ShortcutAction.Text = exclusive ? "Остановить показ" : CheckingLayout ? "К проверке" :
+            DisplayBlocksInput ? "Отменить переход" :
             receiving ? "Отключить ПК" : "Переключить ПК";
-        ReturnKey.Text = quickSource != null ? ModeShortcut : presenting ? (receiving ? "F11" : "Tab") : receiving ? "Alt + F4" : ReturnLabel;
-        ReturnAction.Text = quickSource != null ? (CheckingLayout ? "К проверке" : presenting || DisplayPending ? "К режиму KVM" : "Начать показ") :
-            presenting ? (receiving ? "Полный экран в просмотре" : "Следующий элемент") :
+        ReturnKey.Text = quickSource != null ? ModeShortcut : presenting && receiving ? "F11" : receiving ? "Alt + F4" : ReturnLabel;
+        ReturnAction.Text = quickSource != null ? (CheckingLayout ? "К проверке" : presenting ? "Остановить показ" :
+            DisplayPending ? "Отменить переход" : "Начать показ") :
+            presenting && receiving ? "Полный экран в просмотре" :
             receiving ? "Скрыть в трей" : "Вернуть управление";
         RightMonitor.Number = connected ? 2 : 0;
         RightMonitor.InvalidateVisual();
         Wire.Linked = connected;
         Wire.InvalidateVisual();
         ModeText.Text = CheckingLayout ? (checking == null ? "Проверьте экраны" : "Проверка экранов") :
+            presenting && active ? "Управление и показ" :
             presenting ? (videoReady ? "Трансляция экрана" : "Подготовка показа") :
-            DisplayPending ? "Подготовка экрана" :
+            DisplayBlocksInput ? "Подготовка экрана" :
             connected ? (active ? "Удалённое управление" : "Соединение активно") :
             connecting != null ? "Подключение" : "Локальный режим";
         var alias = Selected?.Label;
@@ -377,7 +380,7 @@ public partial class MainWindow : Window
     {
         if (link != null)
         {
-            var box = Section(peerName + "   ·   " + protocol, link.Video.Busy ?
+            var box = Section(peerName + "   ·   " + protocol, link.VideoBlocksInput ?
                 $"Для возврата в режим KVM нажмите {Shortcut}. Для разрыва соединения нажмите «Отключить»." : controller ?
                 "Этот компьютер управляет вторым ПК. Ввод передаётся только из активного окна управления." :
                 $"Вы разрешили этому ПК управление. Для немедленного отключения нажмите {Shortcut} или кнопку ниже.");
@@ -397,8 +400,9 @@ public partial class MainWindow : Window
             var buttons = Row(box);
             if (controller && link.SupportsDesk && !link.SupportsMappedReturn)
                 box.Children.Add(Text("Чтобы возвращать мышь через край после ручного входа, обновите оба ПК до 0.1.4."));
-            if (link.Video.Busy || DisplayPending) AddButton(buttons, "К трансляции", () => Switch(View.Video), true);
-            else if (controller) AddButton(buttons, "Управлять ПК", () => _ = StartControl(), true);
+            bool inputAvailable = !link.VideoBlocksInput && !DisplayBlocksInput;
+            if (controller && inputAvailable) AddButton(buttons, "Управлять ПК", () => _ = StartControl(), true);
+            if (link.Video.Busy || DisplayPending) AddButton(buttons, "К трансляции", () => Switch(View.Video), !inputAvailable);
             AddButton(buttons, "Буфер обмена", () => Switch(View.Clipboard));
             AddButton(buttons, "Звук", () => AudioClick(this, new()));
             AddButton(buttons, "Отключить", () => Cancel("Соединение закрыто."));
@@ -590,6 +594,7 @@ public partial class MainWindow : Window
                 { SupportsDesk = pair.SupportsDesk, SupportsFiles = pair.SupportsFiles,
                     SupportsAdaptive = pair.SupportsAdaptive, SupportsMappedReturn = pair.SupportsMappedReturn, Trace = handoffs,
                     SessionId = pair.SessionId, SupportsMediaRetry = pair.SupportsMediaRetry,
+                    SupportsParallelMedia = pair.SupportsParallelMedia,
                     ControlPort = controlEndpoint.Port, MediaPorts = pair.SupportsPorts ? plan : null };
             link = session;
             RecordWindowState();
@@ -684,9 +689,9 @@ public partial class MainWindow : Window
     private async Task StartControl(Crossing? passage = null, int existingGrant = 0)
     {
         var session = link;
-        if (starting || session is not { Controller: true } || session.Video.Busy || control != null ||
+        if (starting || session is not { Controller: true } || session.VideoBlocksInput || control != null ||
             sendingDrag != null || receivingDrag != 0) return;
-        if (DisplayPending)
+        if (DisplayBlocksInput)
         {
             Switch(View.Video);
             return;
@@ -703,7 +708,7 @@ public partial class MainWindow : Window
                 return;
             }
             for (int i = 0; i < 30 && DesktopInput.ModifiersHeld(); ++i) await Task.Delay(40);
-            if (link != session || session.Video.Busy || DisplayPending) return;
+            if (link != session || session.VideoBlocksInput || DisplayBlocksInput) return;
             if (DesktopInput.ModifiersHeld())
             {
                 handoffs.Record(HandoffStep.InputBusy, session, existingGrant, passage?.Side ?? Edge.Off);
@@ -735,7 +740,7 @@ public partial class MainWindow : Window
                     Footer.Text = "Переход отклонён. Проверьте экраны и отпустите клавиши на втором ПК.";
                     return;
                 }
-                if (session.Current.Id != existingGrant || session.Video.Busy || DisplayPending) return;
+                if (session.Current.Id != existingGrant || session.VideoBlocksInput || DisplayBlocksInput) return;
                 bool lostFocus = foreground != DesktopInput.GetForegroundWindow();
                 if (lostFocus || (passage != null ? !DesktopEdge.Free : DesktopInput.ModifiersHeld()))
                 {
@@ -788,7 +793,8 @@ public partial class MainWindow : Window
 
     internal void PreviewPage(int page)
     {
-        if (page is 56 or 57)
+        if (page is 58 or 59) PreviewSound(page);
+        else if (page is 56 or 57)
         {
             PreviewPage(12);
             var saved = Selected! with { LastPort = 24835 };
@@ -798,7 +804,8 @@ public partial class MainWindow : Window
             peerName = "LAPTOP-B";
             protocol = "TLS 1.3";
             link = new Link(true, new DesktopInput())
-                { ControlPort = controlEndpoint.Port, MediaPorts = saved.Plan, SupportsMediaRetry = page == 57 };
+                { ControlPort = controlEndpoint.Port, MediaPorts = saved.Plan, SupportsMediaRetry = page == 57,
+                    SupportsParallelMedia = page == 57 };
             if (page == 57)
             {
                 link.EnableVideo(true);
@@ -895,7 +902,7 @@ public partial class MainWindow : Window
         Section("4. Включите переход через край", $"На ПК A откройте «Экраны». Совместите края экранов двух ПК и нажмите «Применить карту». После подтверждения на обоих ПК стык станет зелёным. Для возврата подведите курсор к зелёному участку или нажмите {ReturnLabel}. Со старыми версиями выберите монитор на каждом ПК и сторону перехода на A.");
         Section("5. Настройте общий буфер", "На обоих ПК откройте «Буфер обмена». Обмен включён по умолчанию. Для крупных файлов задайте лимит приёма. Перетащите файл к стыку и отпустите в области передачи. Перетащите готовую карточку в нужное окно. Вернуть скрытую карточку можно из трея.");
         Section("6. Объедините звук", "Откройте «Звук» на обоих ПК. На ПК с наушниками выберите их и нажмите «Слушать второй ПК». На другом ПК выберите выход приложения и нажмите «Передавать звук». По умолчанию передаётся звук текущего выхода Windows. Микрофон не используется.");
-        Section("7. Покажите экран", $"Откройте «Трансляция» на обоих ПК. На ПК A выберите источник, оставьте качество «Авто» или задайте предел до 4K. Нажмите «Начать показ». На ПК B выберите «В окне» или «На весь экран». Для возврата к KVM нажмите {Shortcut}. При перегрузке программа снизит качество. Предел можно изменить во время показа.");
+        Section("7. Покажите экран", $"Откройте «Трансляция» на обоих ПК. На ПК A выберите источник и нажмите «Начать показ». На ПК B местной мышью выберите «В окне» или «На весь экран». На новых версиях {Shortcut} переключает управление независимо от показа. Для завершения нажмите «Остановить показ». При перегрузке программа снизит качество.");
         Section("8. Переключайте режимы", $"На ПК A назначьте источник для {ModeShortcut}. Нажмите сочетание и отпустите все клавиши. Подтвердите показ на ПК B. Повторное нажатие на ПК A завершит показ. При отключении ПК назначение сбрасывается.");
         Section("Чувствительность мыши", "На ПК A откройте «Управление». У каждого экрана свой ползунок. Для сброса одного экрана нажмите «Сбросить» в его строке. Настройки сохраняются в выбранном профиле.");
         Section("Работа в фоне", "Крестик скрывает окно в трей. Повторный запуск откроет его снова. Для полного выхода нажмите правой кнопкой на значок ULTAX KVM и выберите «Выйти».");

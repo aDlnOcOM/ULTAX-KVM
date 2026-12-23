@@ -10,6 +10,11 @@ namespace Ultax;
 // Only this project includes these partials. Move complete frames without Windows input.
 internal sealed partial class Link
 {
+    internal void ExpireVideoOffer()
+    {
+        lock (gate) ExpireVideo(deadlineVideo);
+    }
+
     internal int ForwardTo(Link peer)
     {
         int count = 0;
@@ -109,7 +114,8 @@ internal static partial class SelfTest
         var input = new FakeInput();
         Link Side(bool control) => new(control, control ? new FakeInput() : input,
             mappedEdges: true, edgePairs: true, desktop: true)
-            { SupportsDesk = true, SupportsFiles = true, SupportsAdaptive = true, SupportsMappedReturn = true, MediaPorts = new() };
+            { SupportsDesk = true, SupportsFiles = true, SupportsAdaptive = true, SupportsMappedReturn = true,
+                SupportsParallelMedia = true, MediaPorts = new() };
         using var a = Side(true);
         using var b = Side(false);
         void Exchange()
@@ -190,30 +196,55 @@ internal static partial class SelfTest
             }
             Console.WriteLine($"handoff origin={(manual ? "manual" : "edge")} file={scenario} motion=100/100 return-offers={offers}/100 explicit-release=100/100");
         }
+        foreach (var direction in new[] { AudioMode.Send, AudioMode.Listen })
+        {
+            var peer = direction == AudioMode.Send ? AudioMode.Listen : AudioMode.Send;
+            int current = a.Request(entry);
+            Exchange();
+            Require(a.ChooseAudio(peer), "Audio request");
+            Exchange();
+            Require(!b.ChooseAudio(direction) && b.ChooseAudio(direction, true), "Local audio approval");
+            Exchange();
+            Require(a.Audio.Live && b.Audio.Live && b.Current.Id == current && current > 0, "Start while active");
+            for (int i = 0; i < 100; ++i)
+            {
+                Require(a.OfferVideo(1280, 720), "Offer while active");
+                Exchange();
+                Require(!b.AcceptVideo(b.Video) && b.Video.Busy && !b.Video.Accepted, "No remote consent");
+                a.Return();
+                Exchange();
+                current = a.Request(entry);
+                Exchange();
+                Require(b.Current.Id == current && current > 0 && b.Video.Busy, "Entry while pending");
+                if (i % 4 == 0) b.StopVideo(b.Video.Id);
+                else if (i % 4 == 1) a.StopVideo(a.Video.Id);
+                else if (i % 4 == 2) b.ExpireVideoOffer();
+                else
+                {
+                    Require(b.AcceptVideo(b.Video, true), "Local viewer approval");
+                    Exchange();
+                    Require(a.Video.Accepted && b.Video.Accepted, "Accepted");
+                }
+                Exchange();
+                int before = input.Count;
+                a.Send(Op.PixelMove, 4, 3);
+                Exchange();
+                b.OfferReturn(current, 24000, routeId: 1);
+                Exchange();
+                Require(input.Count == before + 1 && returned == current && a.Audio.Live && b.Audio.Live, "Parallel return");
+                if (i % 4 == 3) a.StopVideo(a.Video.Id);
+                Exchange();
+                Require(!a.Video.Busy && !b.Video.Busy && a.Current.Id == current && b.Current.Id == current, "Grant preserved");
+            }
+            Require(b.ChooseAudio(AudioMode.Off), "Stop audio");
+            Exchange();
+            Require(a.Active && b.Active && !a.Audio.Live && !b.Audio.Live, "Audio stop");
+            Console.WriteLine($"parallel B={direction} pending-entry=100/100 decline=25 cancel=25 expire=25 accept=25 motion-return=100/100 audio-stop-keeps-grant=True");
+            a.Return();
+            Exchange();
+        }
         a.Request(entry);
         Exchange();
-        bool send = b.ChooseAudio(AudioMode.Send);
-        bool listen = b.ChooseAudio(AudioMode.Listen);
-        a.Return();
-        Exchange();
-        a.ChooseAudio(AudioMode.Listen);
-        b.ChooseAudio(AudioMode.Send);
-        Exchange();
-        a.Request(entry);
-        Exchange();
-        Require(a.Active && b.Active, "Takeover after audio");
-        Console.WriteLine($"audio active-B-start-send={send} active-B-start-listen={listen} preapproved-live={a.Audio.Live && b.Audio.Live} stop={b.ChooseAudio(AudioMode.Off)}");
-        a.Return();
-        Exchange();
-        Require(a.OfferVideo(1280, 720), "Video offer");
-        Exchange();
-        bool pending = a.Request(entry) > 0;
-        if (pending) { Exchange(); a.Return(); Exchange(); }
-        b.StopVideo(b.Video.Id);
-        Exchange();
-        a.Request(entry);
-        Exchange();
-        Console.WriteLine($"video takeover-pending={pending} takeover-after-decline={a.Active && b.Active} offer-while-active={a.OfferVideo(1280, 720)}");
         a.Send(Op.Button, 0, 1);
         Exchange();
         Require(input.Down, "Pressed before inventory update");

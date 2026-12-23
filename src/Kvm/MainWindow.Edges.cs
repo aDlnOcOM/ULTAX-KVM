@@ -100,16 +100,16 @@ public partial class MainWindow
         pendingReturn = null;
         if (link is { SupportsDesk: true } desk)
         {
-            if (!DisplayPending && controller) desk.ConfigureDesk(savedDesk, DeskRule, !paused);
+            if (!DisplayBlocksInput && controller) desk.ConfigureDesk(savedDesk, DeskRule, !paused);
             var state = desk.Edges;
             if (state.Routes.Mapped is { } tracks) foreach (var track in tracks) track.Gate.Reset();
-            watchEdge.IsEnabled = !desk.Video.Busy && !DisplayPending && state.Ready &&
+            watchEdge.IsEnabled = !desk.VideoBlocksInput && !DisplayBlocksInput && state.Ready &&
                 (controller ? control == null && !paused : desk.CanReturnViaMap || desk.SupportsFiles && desk.Access.Send);
             return;
         }
-        if (link != null && !DisplayPending)
+        if (link != null && !DisplayBlocksInput)
             link.ConfigureEdges(edgeMap, controller ? LocalRule : null);
-        watchEdge.IsEnabled = link != null && !link.Video.Busy && !DisplayPending && (controller
+        watchEdge.IsEnabled = link != null && !link.VideoBlocksInput && !DisplayBlocksInput && (controller
             ? control == null && LocalRule != null && (!edgeMap.HasPair || link.SupportsPairs) &&
                 (link.MappedEdges ? link.Edges.Ready : DesktopEdge.Single && edgeMap.Selected != null)
             : link.Current.Route != null);
@@ -118,7 +118,7 @@ public partial class MainWindow
     private void WatchEdge(object? sender, EventArgs args)
     {
         var session = link;
-        if (session == null || starting || control != null || session.Video.Busy || DisplayPending ||
+        if (session == null || starting || control != null || session.VideoBlocksInput || DisplayBlocksInput ||
             monitorLabels.Count != 0) return;
         long now = Environment.TickCount64;
         var (id, route) = session.Current;
