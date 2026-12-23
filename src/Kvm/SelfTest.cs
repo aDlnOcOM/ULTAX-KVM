@@ -20,9 +20,12 @@ internal static partial class SelfTest
             return AllowEdge;
         }
         public int Count;
+        public (int X, int Y)? Position { get; set; }
+        public Frame LastMotion;
         public void Release() => Down = false;
         public bool Apply(Frame f)
         {
+            if (f.Kind is Op.Move or Op.PixelMove) LastMotion = f;
             Interlocked.Increment(ref Count);
             Down = f.Y == 1;
             return true;
@@ -121,7 +124,7 @@ internal static partial class SelfTest
     private static async Task Session(bool approve, int version = 8, bool benchmark = false)
     {
         bool silent = version == 3;
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(benchmark ? 140 : 45));
         var ct = deadline.Token;
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -159,9 +162,10 @@ internal static partial class SelfTest
             incoming.IsMutuallyAuthenticated, "mutual " + outgoing.SslProtocol);
         if (benchmark)
         {
-            foreach (int width in new[] { 1280, 1920 })
-                foreach (int rate in new[] { 0, 8 })
-                    await MeasureVideo(leftPair, rightPair, width, rate, ct);
+            foreach (int width in new[] { 256, 426, 640, 854, 1280, 1600, 1920, 2560, 3840 })
+                await MeasureVideo(leftPair, rightPair, width, -1, ct);
+            foreach (int width in new[] { 1280, 1920, 3840 })
+                await MeasureVideo(leftPair, rightPair, width, 0, ct);
             return;
         }
         var sink = new FakeInput();
@@ -251,6 +255,7 @@ internal static partial class SelfTest
         CheckClipboardConflicts();
         CheckDesktop();
         CheckPointer();
+        CheckSensitivity();
         CheckTray();
         CheckEdges();
         CheckEdgeMaps();

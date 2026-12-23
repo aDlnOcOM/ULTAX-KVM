@@ -57,6 +57,8 @@ internal sealed partial class Link
             if (route != null) { Dispose(); return; }
             localDisplays = displays;
             localScreens = screens;
+            receivedSpeeds.Clear();
+            motion.Reset();
             InvalidateDesk();
             Queue(DeskFrame(Op.Screens, ++localVersion, screens));
         }

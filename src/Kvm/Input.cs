@@ -25,6 +25,7 @@ internal sealed class DesktopInput : IInput
         new[] {16, 17, 18, 91, 92, 1, 2, 4}.Any(key => GetAsyncKeyState(key) < 0);
 
     internal static bool NeedsCleanup { get; private set; }
+    public (int X, int Y)? Position => DesktopEdge.CursorState() is { } p ? (p.X, p.Y) : null;
     public bool Enter(Crossing crossing, EdgeTrack? track) =>
         DesktopEdge.Free && DesktopEdge.Place(crossing.Reverse, crossing.Offset, track);
     public bool Apply(Frame f) => UltaxApply(f.Kind, f.X, f.Y) != 0;
@@ -59,7 +60,7 @@ internal sealed partial class ControlWindow : Window
     {
         link = session;
         this.returnChord = returnChord ?? KeyBindings.Default.Return;
-        speed = factor;
+        speed = session.SupportsAdaptive ? 1 : factor;
         Title = "ULTAX KVM — " + peer;
         Icon = (ImageSource)FindResource("Logo");
         WindowStyle = WindowStyle.None;

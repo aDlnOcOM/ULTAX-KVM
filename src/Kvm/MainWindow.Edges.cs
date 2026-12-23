@@ -37,6 +37,7 @@ public partial class MainWindow
         var screens = edgeMap.Screens.ToArray();
         var device = book.LocalId;
         if (session.Desk.Complete) session.PublishScreens([], []);
+        RefreshPointer();
         ScreenSpec[] info;
         try
         {
@@ -46,7 +47,7 @@ public partial class MainWindow
         if (link != session || revision != screenRead || session.IsClosed) return;
         session.PublishScreens(screens, info);
         RefreshEdgeTimer();
-        if (current is View.Edges or View.Home) Switch(current);
+        if (current is View.Edges or View.Home or View.Options) Switch(current);
     }
     private int edgeDelay;
     private int EffectiveDelay => Crossing.EffectiveDelay(edgeDelay, edgeMap.HasPair, link?.SupportsV8 != false);
@@ -61,7 +62,7 @@ public partial class MainWindow
             if (link != session) return;
             RefreshEdgeTimer();
             if (current == View.Edges && controller && !session.SupportsDesk) updateMapStatus?.Invoke();
-            else if (current is View.Edges or View.Home) Switch(current);
+            else if (current is View.Edges or View.Home or View.Options) Switch(current);
         });
         session.ReturnOffered += (id, offset, side, routeId) => Dispatcher.InvokeAsync(() =>
         {
@@ -80,6 +81,7 @@ public partial class MainWindow
 
     private void RefreshEdgeTimer()
     {
+        RefreshPointer();
         if (sendingDrag is { } drag && (link != drag.Session || !controller && !drag.Session.Active))
             FinishDrag(drag);
         if (sendingDrag == null) CloseDropZone();

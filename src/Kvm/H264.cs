@@ -32,7 +32,7 @@ internal sealed class H264 : IDisposable
     internal static H264? Open(int kind, VideoRoute route, int mbps = 8)
     {
         if (!route.Valid || route.Width < 64 || route.Height < 64 || (route.Width | route.Height) % 2 != 0 ||
-            mbps is < 1 or > 20) return null;
+            mbps is < 1 or > 48) return null;
         try
         {
             var codec = new H264(kind, route, mbps);
@@ -44,7 +44,7 @@ internal sealed class H264 : IDisposable
     private H264(int kind, VideoRoute route, int mbps)
     {
         this.route = route;
-        buffer = new byte[kind == Decoder ? route.Width * route.Height * 4 : VideoStream.MaxBytes];
+        buffer = new byte[kind == Decoder ? route.Width * route.Height * 4 : route.FrameLimit];
         UltaxCodecOpen(kind, route.Width, route.Height, mbps * 1000000, out handle);
     }
 
@@ -78,7 +78,7 @@ internal sealed class H264 : IDisposable
     // negotiated progressive Baseline raster before it reaches the decoder.
     internal static void Validate(ReadOnlySpan<byte> data, VideoRoute route, bool probe)
     {
-        if (data.Length is < 5 or > VideoStream.MaxBytes || !route.Valid) throw new InvalidDataException();
+        if (data.Length < 5 || data.Length > route.FrameLimit || !route.Valid) throw new InvalidDataException();
         ReadOnlySpan<byte> marker = [0, 0, 1];
         int start = data.IndexOf(marker);
         if (start < 0 || start > 1 || (start == 1 && data[0] != 0)) throw new InvalidDataException();
@@ -124,8 +124,8 @@ internal sealed class H264 : IDisposable
         if (order == 1) throw new InvalidDataException();
         bits.Unsigned(16); // max_num_ref_frames
         bits.Read();
-        int width = (bits.Unsigned(119) + 1) * 16;
-        int height = (bits.Unsigned(119) + 1) * 16;
+        int width = (bits.Unsigned(239) + 1) * 16;
+        int height = (bits.Unsigned(239) + 1) * 16;
         if (bits.Read() != 1) throw new InvalidDataException();
         bits.Read();
         if (bits.Read() == 1)

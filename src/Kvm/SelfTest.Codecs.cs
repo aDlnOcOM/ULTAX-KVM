@@ -7,7 +7,7 @@ namespace Ultax;
 
 internal static partial class SelfTest
 {
-    internal static Task Benchmark() => Session(true, benchmark: true);
+    internal static Task Benchmark() => Session(true, version: 12, benchmark: true);
 
     private static void CheckCodecs()
     {
@@ -59,7 +59,7 @@ internal static partial class SelfTest
     private static async Task MeasureVideo(PairedConnection left, PairedConnection right, int width, int mbps,
         CancellationToken ct, bool legacy = false, bool noDecoder = false)
     {
-        var route = new VideoRoute(1, width, width * 9 / 16, true);
+        var route = new VideoRoute(1, width, (int)Math.Round(width * 9.0 / 32) * 2, true);
         var display = Display.Pattern with { Width = route.Width, Height = route.Height };
         int port = TestPort();
         var local = IPAddress.Loopback;
@@ -71,31 +71,30 @@ internal static partial class SelfTest
         if (Pairing.CanNegotiate(tx) == legacy || Pairing.CanNegotiate(rx) == legacy) throw new InvalidDataException();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         const int warmup = 5;
-        int total = legacy || noDecoder ? 3 : warmup + 45;
-        var samples = new List<VideoSample>();
+        int total = legacy || noDecoder ? 3 : warmup + (width == 3840 && mbps != 0 ? 160 : 45);
+        var samples = new List<(VideoState State, VideoSample Sample, long Time)>();
+        VideoState sent = default, seen = default;
         VideoMode? selected = null;
-        long first = 0, last = 0;
         int images = 0;
         var receive = VideoStream.Receive(rx, route, image =>
         {
-            if (image.PixelWidth != route.Width || image.PixelHeight != route.Height) throw new InvalidDataException();
+            if (image.PixelWidth != seen.Size.Width || image.PixelHeight != seen.Size.Height) throw new InvalidDataException();
             var pixel = new byte[4];
-            image.CopyPixels(new Int32Rect(50, 60, 1, 1), pixel, 4, 0);
+            image.CopyPixels(new Int32Rect(10, 10, 1, 1), pixel, 4, 0);
             if (pixel[0] < 190) throw new InvalidDataException("Test pattern stripe not found");
             ++images;
             return Task.CompletedTask;
-        }, stop.Token, mode => selected = mode, !noDecoder);
+        }, stop.Token, mode => selected = mode, !noDecoder, state => seen = state);
         var send = VideoStream.Send(tx, display, route, () => { }, stop.Token, mbps, sample =>
         {
-            samples.Add(sample);
-            if (samples.Count == warmup) first = Stopwatch.GetTimestamp();
-            if (samples.Count == total) { last = Stopwatch.GetTimestamp(); stop.Cancel(); }
-        });
+            samples.Add((sent, sample, Stopwatch.GetTimestamp()));
+            if (samples.Count == total) stop.Cancel();
+        }, state => sent = state);
         await Task.WhenAny(send, receive);
         stop.Cancel();
         try { await Task.WhenAll(send, receive); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
-        if (samples.Count != total || images != total || samples.Any(s => s.Mode != selected))
+        if (samples.Count != total || images != total || samples.Any(s => s.Sample.Mode != s.State.Mode) || seen != sent)
             throw new InvalidOperationException("Video negotiation or delivery failed");
         if (legacy || noDecoder)
         {
@@ -103,10 +102,15 @@ internal static partial class SelfTest
                 "decoder refusal permits JPEG on the same TLS stream");
             return;
         }
-        var frames = samples.Skip(warmup).ToArray();
-        double seconds = Stopwatch.GetElapsedTime(first, last).TotalSeconds;
-        var times = frames.Select(s => s.Milliseconds).Order().ToArray();
-        Console.WriteLine(FormattableString.Invariant(
-            $"BENCH {width}x{route.Height} {selected} target={mbps} frames={frames.Length} fps={frames.Length / seconds:F1} p50={times[times.Length / 2]:F2}ms p95={times[(int)Math.Ceiling(times.Length * .95) - 1]:F2}ms payload={frames.Sum(s => (long)s.Bytes) * 8 / seconds / 1e6:F3}Mbps"));
+        for (int i = warmup; i < total;)
+        {
+            var state = samples[i].State;
+            var frames = samples.Skip(i).TakeWhile(x => x.State == state).Select(x => x.Sample).ToArray();
+            double seconds = Stopwatch.GetElapsedTime(samples[i - 1].Time, samples[i + frames.Length - 1].Time).TotalSeconds;
+            var times = frames.Select(s => s.Milliseconds).Order().ToArray();
+            Console.WriteLine(FormattableString.Invariant(
+                $"BENCH {width}x{route.Height} -> {state.Size.Width}x{state.Size.Height} {state.Mode} {state.Reason} frames={frames.Length} fps={frames.Length / seconds:F1} p50={times[times.Length / 2]:F2}ms p95={times[(int)Math.Ceiling(times.Length * .95) - 1]:F2}ms payload={frames.Sum(s => (long)s.Bytes) * 8 / seconds / 1e6:F3}Mbps"));
+            i += frames.Length;
+        }
     }
 }

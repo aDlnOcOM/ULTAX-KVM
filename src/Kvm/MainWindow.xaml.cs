@@ -347,25 +347,9 @@ public partial class MainWindow : Window
 
     private void RenderOptions()
     {
-        RenderShortcutFields();
-        var mouse = Section("Скорость указателя", link?.SupportsV8 == false ?
-            "Для синхронизации указателя обновите оба ПК до версии 0.1.2." :
-            "При 100 % повторяем движение указателя первого ПК в пикселях. Системные настройки Windows сохраняются.");
-        var pointerChoices = Row(mouse);
-        foreach (bool sync in new[] { true, false })
-            AddButton(pointerChoices, sync ? "Как на ПК A" : "Чувствительность ПК B",
-                () => { matchPointer = sync; Switch(View.Options); SaveOptions(); }, sync == matchPointer)
-                .IsEnabled = link?.SupportsV8 != false;
-        var line = Row(mouse);
-        var label = Text($"{speed:P0}", "Title");
-        label.Width = 77;
-        var slider = new Slider {Minimum=25, Maximum=200, Value=Math.Round(speed*100), Width=315, SmallChange=5, LargeChange=25,
-            IsSnapToTickEnabled=true, TickFrequency=5, VerticalAlignment=VerticalAlignment.Center, Margin = new(0,0,20,0)};
-        AutomationProperties.SetName(slider,"Скорость указателя в процентах");
-        slider.ValueChanged += (_,_) => { speed = slider.Value/100; label.Text = $"{speed:P0}"; SaveOptions(); };
-        line.Children.Add(label);
-        line.Children.Add(slider);
-        AddButton(line,"Сбросить", () => slider.Value = 100);
+        if (link == null && savedDesk == null) RenderShortcutFields();
+        RenderSensitivity();
+        if (link != null || savedDesk != null) RenderShortcutFields();
         Section("Остановка сеанса", "При потере фокуса окно управления закрывается. Если второй ПК перестаёт отвечать, соединение автоматически завершается.");
         RenderHandoffTrace();
         RenderTrayOptions();
@@ -580,7 +564,8 @@ public partial class MainWindow : Window
             }
             using var session = new Link(initiating, new DesktopInput(), NativeClip.GetClipboardSequenceNumber,
                 pair.SupportsEdgeMap, pair.SupportsPairs, pair.SupportsV8)
-                { SupportsDesk = pair.SupportsDesk, SupportsFiles = pair.SupportsFiles, Trace = handoffs,
+                { SupportsDesk = pair.SupportsDesk, SupportsFiles = pair.SupportsFiles,
+                    SupportsAdaptive = pair.SupportsAdaptive, Trace = handoffs,
                     ControlPort = controlEndpoint.Port, MediaPorts = pair.SupportsPorts ? plan : null };
             link = session;
             if (background) tray?.Notify("Доверенный ПК подключён · " + ProfileName);
@@ -748,7 +733,9 @@ public partial class MainWindow : Window
 
     internal void PreviewPage(int page)
     {
-        if (page == 53) { PreviewPage(12); Switch(View.Clipboard); }
+        if (page == 54) PreviewVideo(page);
+        else if (page == 55) { PreviewDesk(page); Switch(View.Options); }
+        else if (page == 53) { PreviewPage(12); Switch(View.Clipboard); }
         else if (page >= 47) PreviewDesk(page);
         else if (page is 45 or 46)
         {

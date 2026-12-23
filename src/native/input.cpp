@@ -39,7 +39,8 @@ bool apply(int kind, int x, int y) {
     bool* bit = nullptr;
     switch (kind) {
     case 14: {
-        // The sender already applied the Windows pointer curve and the profile.
+        // The sender applied the Windows curve. The profile is already applied
+        // on the sender (legacy) or by the receiving monitor's motion filter.
         // A second relative SendInput would apply the receiver's acceleration.
         POINT point{};
         return GetCursorPos(&point) && SetCursorPos(point.x + x, point.y + y);

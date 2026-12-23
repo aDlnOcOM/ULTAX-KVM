@@ -10,6 +10,7 @@ internal static partial class SelfTest
 {
     private static async Task CheckVideo()
     {
+        CheckQuality();
         var screens = VideoDevice.List();
         Verify(screens.All(s => !s.Test && s.Width > 0 && s.Height > 0 && s.Name.Length > 0) &&
             VideoDevice.UltaxHasAdapter() is 0 or 1 && VideoDevice.UltaxCapture(0, "", 0, 0) == 0 &&
@@ -41,7 +42,8 @@ internal static partial class SelfTest
         }
         Verify(portrait.Fit(1080) == (1080, 1920) && portrait.Fit(720) == (720, 1280) &&
             (portrait with { Flags = 4 }).Available == false && !(portrait with { Path = "" }).Available &&
-            Display.Pattern.Fit(1080) == (1280, 720), "portrait scaling, no upscale, ambiguous outputs blocked");
+            (Display.Pattern with { Width = 1280, Height = 720 }).Fit(1080) == (1280, 720),
+            "portrait scaling, no upscale, ambiguous outputs blocked");
 
         using var a = new Link(true, new FakeInput());
         using var b = new Link(false, new FakeInput());

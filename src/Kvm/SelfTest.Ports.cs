@@ -62,7 +62,8 @@ internal static partial class SelfTest
         using var left = await dial;
         Verify(tried.SequenceEqual([port, spare]) && left.Local.Address.Equals(ip) && left.Remote.Port == spare &&
             left.Pair.SupportsPorts && right.SupportsPorts && left.Pair.SupportsDesk && right.SupportsDesk,
-            "protocol 11 reaches a reserve and verifies both profile IDs");
+            "protocol 12 reaches a reserve and verifies both profile IDs");
+        Verify(left.Pair.SupportsAdaptive && right.SupportsAdaptive, "both peers negotiate variable video and monitor speeds");
         Verify(left.Pair.SupportsFiles && right.SupportsFiles, "both peers agree on streamed file cards");
         using var reserved = Lan.Listen(ip, [0]);
         int audioSpare = Number(reserved), videoSpare = TestPort();
@@ -70,9 +71,9 @@ internal static partial class SelfTest
         var plan = new PortPlan(port, $"{spare}, {audioSpare}, {videoSpare}");
         var sink = new FakeInput();
         using var a = new Link(true, new FakeInput(), mappedEdges: true, edgePairs: true, desktop: true)
-            { MediaPorts = plan, ControlPort = spare, SupportsDesk = true, SupportsFiles = true };
+            { MediaPorts = plan, ControlPort = spare, SupportsDesk = true, SupportsFiles = true, SupportsAdaptive = true };
         using var b = new Link(false, sink, mappedEdges: true, edgePairs: true, desktop: true)
-            { MediaPorts = plan, ControlPort = spare, SupportsDesk = true, SupportsFiles = true };
+            { MediaPorts = plan, ControlPort = spare, SupportsDesk = true, SupportsFiles = true, SupportsAdaptive = true };
         foreach (var side in new[] { a, b })
         {
             side.EnableAudio(true);
@@ -83,7 +84,9 @@ internal static partial class SelfTest
         try
         {
             await CheckDeskNetwork(a, b, sink, ct);
+            if (!extended) await CheckVariableVideo(left.Pair, right, ct);
             await CheckFiles(a, b, left.Pair, right, sink, port, extended, ct);
+            if (!extended) await CheckSensitivityNetwork(a, b, sink, ct);
             a.ChooseAudio(AudioMode.Listen);
             b.ChooseAudio(AudioMode.Send);
             await Until(() => a.Audio.Live && b.Audio.Live, ct);

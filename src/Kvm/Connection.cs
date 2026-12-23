@@ -65,13 +65,15 @@ internal sealed class PairingRejected : Exception;
 
 internal sealed record PairedConnection(SslStream Stream, string Name, Guid Device, X509Certificate2 Certificate,
     byte[] PeerPin, bool SupportsAudio, bool SupportsVideo, bool SupportsEdgeMap, bool SupportsPairs,
-    bool SupportsV8, bool SupportsPorts = false, bool SupportsDesk = false, bool SupportsFiles = false) : IDisposable
+    bool SupportsV8, bool SupportsPorts = false, bool SupportsDesk = false, bool SupportsFiles = false,
+    bool SupportsAdaptive = false) : IDisposable
 {
     public void Dispose() { Stream.Dispose(); Certificate.Dispose(); }
 }
 
 internal static partial class Pairing
 {
+    private static readonly SslApplicationProtocol QualityAndPointer = new("ultax-kvm/12");
     private static readonly SslApplicationProtocol FileCards = new("ultax-kvm/11");
     private static readonly SslApplicationProtocol JoinedScreens = new("ultax-kvm/10");
     private static readonly SslApplicationProtocol NegotiatedPorts = new("ultax-kvm/9");
@@ -114,7 +116,7 @@ internal static partial class Pairing
     }
 
     internal static async Task<PairedConnection> Authenticate(TcpClient socket, bool controller,
-        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 11, Guid expected = default,
+        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 12, Guid expected = default,
         PairTrust? trust = null)
     {
         socket.NoDelay = true;
@@ -128,7 +130,8 @@ internal static partial class Pairing
             8 => [Desktop, Pairs, Mapped, Protocol, WithSound, Legacy],
             9 => [NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy],
             10 => [JoinedScreens, NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy],
-            _ => [FileCards, JoinedScreens, NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy]
+            11 => [FileCards, JoinedScreens, NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy],
+            _ => [QualityAndPointer, FileCards, JoinedScreens, NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy]
         };
         var stream = new SslStream(socket.GetStream(), false, Provisional);
         try
@@ -147,7 +150,8 @@ internal static partial class Pairing
                     EnabledSslProtocols = Allowed, ApplicationProtocols = protocols,
                     AllowRenegotiation = false, AllowTlsResume = false
                 }, ct);
-            bool files = stream.NegotiatedApplicationProtocol == FileCards;
+            bool adaptive = stream.NegotiatedApplicationProtocol == QualityAndPointer;
+            bool files = adaptive || stream.NegotiatedApplicationProtocol == FileCards;
             bool desk = files || stream.NegotiatedApplicationProtocol == JoinedScreens;
             bool ports = desk || stream.NegotiatedApplicationProtocol == NegotiatedPorts;
             bool desktop = ports || stream.NegotiatedApplicationProtocol == Desktop;
@@ -209,7 +213,7 @@ internal static partial class Pairing
             if (!matches) throw new UnexpectedDevice();
             if (automatic || ports && await BothAgree(stream, trust?.Requested == true, ct))
                 trust!.Commit(device, peerId, controller, identity.Envelope, peer);
-            return new(stream, host, peerId, cert, peer, audio, video, mapped, pairs, desktop, ports, desk, files);
+            return new(stream, host, peerId, cert, peer, audio, video, mapped, pairs, desktop, ports, desk, files, adaptive);
         }
         catch { stream.Dispose(); cert.Dispose(); throw; }
     }
@@ -221,9 +225,9 @@ internal enum Op
     Move = 10, Button, Wheel, Key, PixelMove,
     ClipMode = 20, ClipOffer, ClipPull, ClipData, ClipAck, ClipAbort, ClipImage, ClipFiles, ClipDrag, DragEnd, DragReady = 31,
     AudioChoice = 30,
-    VideoOffer = 40, VideoAccept, VideoStop, VideoFrame, VideoAck, VideoFormat,
+    VideoOffer = 40, VideoAccept, VideoStop, VideoFrame, VideoAck, VideoFormat, VideoSize,
     EdgePairPlan = 50, AudioEndpoint = 51, VideoEndpoint = 52,
-    Screens = 60, DeskPlan, DeskAck, DeskRequest,
+    Screens = 60, DeskPlan, DeskAck, DeskRequest, PointerSpeed,
     ParcelOffer = 70, ParcelEndpoint, ParcelStop
 }
 
@@ -252,6 +256,7 @@ internal readonly record struct Frame(Op Kind, int Id, int X = 0, int Y = 0, byt
 internal interface IInput
 {
     bool Enter(Crossing crossing, EdgeTrack? track);
+    (int X, int Y)? Position { get; }
     bool Apply(Frame frame);
     void Release();
 }
@@ -365,6 +370,9 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
             if (packet.Id <= 0) throw new InvalidDataException();
             switch (packet.Kind)
             {
+                case Op.PointerSpeed:
+                    ReceivePointer(packet);
+                    break;
                 case Op.Screens or Op.DeskPlan or Op.DeskAck:
                     ReceiveDesk(packet, block);
                     break;
@@ -413,6 +421,7 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                         break;
                     }
                     route = requested;
+                    motion.Reset();
                     active = serial;
                     if (Trace?.Enabled == true && requested is Crossing landed)
                         Trace.Record(HandoffStep.Placed, this, active, landed.Reverse, entering,
@@ -454,6 +463,11 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                 case Op.Move or Op.Wheel or Op.Button or Op.Key or Op.PixelMove when !controller && packet.Id == active:
                     if (!desktop && (packet.Kind == Op.PixelMove || packet.Kind == Op.Key && packet.X is 1 or 0x15b or 0x15c))
                         throw new InvalidDataException("Input requires protocol 8.");
+                    if (SupportsAdaptive && packet.Kind is Op.Move or Op.PixelMove)
+                    {
+                        packet = ScalePointer(packet);
+                        if (packet.X == 0 && packet.Y == 0) break;
+                    }
                     if (!input.Apply(packet)) throw new InvalidOperationException("Windows не приняла ввод.");
                     break;
                 default: throw new InvalidDataException();

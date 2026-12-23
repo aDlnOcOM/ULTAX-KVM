@@ -6,20 +6,21 @@ namespace Ultax;
 
 internal sealed record Settings(int Key = 8, int Speed = 100, Edge Side = Edge.Off, int Delay = 0,
     int Guard = 32, int From = 0, int To = 100, int Modifiers = 3, string Exclusions = "", int Volume = 70,
-    int Resolution = 1080, int VideoMbps = 8, int ModeKey = 0, string EdgeDisplay = "", string SecondDisplay = "",
+    int Resolution = 0, int VideoMbps = -1, int ModeKey = 0, string EdgeDisplay = "", string SecondDisplay = "",
     Share Clipboard = Share.Both, bool MatchPointer = true, KeyBindings? Bindings = null, string? OutputId = null,
-    DeskLayout? Desk = null, int InboxMiB = FileInbox.DefaultLimit)
+    DeskLayout? Desk = null, int InboxMiB = FileInbox.DefaultLimit, Dictionary<long, int>? PointerSpeeds = null)
 {
     internal static int ResolveModeKey(int key, int mode) => mode != 0 ? mode : key == 9 ? 10 : 9;
 
     internal KeyBindings Shortcuts => Bindings ?? KeyBindings.Legacy(Modifiers, Key, ModeKey);
 
     internal bool Valid => Key is >= 6 and <= 10 && Speed is >= 25 and <= 200 && Enum.IsDefined(Side) &&
+        (PointerSpeeds == null || PointerSpeeds.All(p => p.Key != 0 && p.Value is >= 25 and <= 200)) &&
         Crossing.ValidDelay(Delay) && Enum.IsDefined(Clipboard) && Crossing.ValidZone(Guard, From, To) && Modifiers is 3 or 5 or 6 &&
         (OutputId == null || OutputId.Length is > 0 and <= 1024 && !OutputId.Any(char.IsControl)) &&
         Desk?.Valid != false && FileInbox.ValidLimit(InboxMiB) && Shortcuts.Valid && ValidExclusions(Exclusions) &&
-        Volume is >= 0 and <= 100 && Resolution is 720 or 1080 &&
-        VideoMbps is 0 or 4 or 8 or 16 && (ModeKey == 0 || ModeKey is >= 6 and <= 10 && ModeKey != Key) &&
+        Volume is >= 0 and <= 100 && VideoQuality.Valid(Resolution) &&
+        VideoMbps is -1 or 0 or 4 or 8 or 16 or 32 or 48 && (ModeKey == 0 || ModeKey is >= 6 and <= 10 && ModeKey != Key) &&
         EdgeDisplay is { Length: <= 127 } && !EdgeDisplay.Any(char.IsControl) &&
         SecondDisplay is { Length: <= 127 } && !SecondDisplay.Any(char.IsControl) &&
         (SecondDisplay.Length == 0 || EdgeDisplay.Length > 0 && Side != Edge.Off &&

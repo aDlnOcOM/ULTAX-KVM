@@ -33,7 +33,8 @@ internal static partial class SelfTest
             if (automatic != a.Automatic || automatic != b.Automatic || first != second ||
                 automatic != (first == null) || !pairA.Stream.IsMutuallyAuthenticated || !pairB.Stream.IsMutuallyAuthenticated ||
                 pairA.SupportsDesk != (version >= 10) || pairB.SupportsDesk != (version >= 10) ||
-                pairA.SupportsFiles != (version >= 11) || pairB.SupportsFiles != (version >= 11))
+                pairA.SupportsFiles != (version >= 11) || pairB.SupportsFiles != (version >= 11) ||
+                pairA.SupportsAdaptive != (version >= 12) || pairB.SupportsAdaptive != (version >= 12))
                 throw new InvalidOperationException("Unexpected trust or manual confirmation state.");
         }
 
@@ -60,6 +61,7 @@ internal static partial class SelfTest
         var resumedA = new PairTrust(profiles.LastId, profiles.Items[profiles.LastId].ProtectedPair);
         var resumedB = new PairTrust(profileB, b.Result, true);
         await RunPair(resumedA, resumedB, true, 10);
+        await RunPair(resumedA, resumedB, true, 11);
         Verify(resumedA.Result == a.Result && resumedB.Result == b.Result,
             "matching Windows-protected credentials resume a mutual TLS pair without prompting");
         Verify(resumedA.Restore(idA, idB, false) == null && resumedA.Restore(idA, Guid.NewGuid(), true) == null &&

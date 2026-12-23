@@ -27,8 +27,8 @@ internal static partial class SelfTest
         Verify(!(specific with { ModeKey = 9 }).Valid && !(specific with { ModeKey = 11 }).Valid &&
             !(specific with { ModeKey = -1 }).Valid, "mode shortcut cannot conflict or use reserved keys");
         Verify(System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"Volume\":45}") is
-            { Valid: true, VideoMbps: 8, Resolution: 1080 }, "0.0.5 profiles inherit video defaults");
-        Verify(!(specific with { Resolution = 0 }).Valid && !(specific with { VideoMbps = 500 }).Valid,
+            { Valid: true, VideoMbps: -1, Resolution: 0 }, "0.0.5 profiles inherit video defaults");
+        Verify(!(specific with { Resolution = 2161 }).Valid && !(specific with { VideoMbps = 500 }).Valid,
             "reject out-of-range profile video settings");
         Verify(System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"Key\":8}")?.Volume == 70,
             "v0.0.3 profile has safe initial playback level");

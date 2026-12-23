@@ -15,7 +15,7 @@
 
 using Microsoft::WRL::ComPtr;
 namespace {
-constexpr DWORD limit = 4 * 1024 * 1024;
+constexpr DWORD limit = 12 * 1024 * 1024;
 constexpr LONGLONG rate = 30;
 constexpr int decode = -2, software = -1; // Nonnegative indices select enumerated hardware MFTs.
 
@@ -285,9 +285,9 @@ API HRESULT UltaxCodecOpen(int kind, UINT32 width, UINT32 height, UINT32 bitrate
 try {
     if (!handle) return E_POINTER;
     *handle = nullptr;
-    if (kind < decode || kind > 7 || width < 64 || height < 64 || width > 1920 || height > 1920 ||
-        std::min(width, height) > 1080 || width % 2 || height % 2 ||
-        (kind >= software && (bitrate < 500000 || bitrate > 20000000))) return E_INVALIDARG;
+    if (kind < decode || kind > 7 || width < 64 || height < 64 || width > 3840 || height > 3840 ||
+        std::min(width, height) > 2160 || width % 2 || height % 2 ||
+        (kind >= software && (bitrate < 500000 || bitrate > 48000000))) return E_INVALIDARG;
     auto codec = std::make_unique<Codec>(width, height, kind);
     codec->open(kind, bitrate);
     *handle = codec.release();

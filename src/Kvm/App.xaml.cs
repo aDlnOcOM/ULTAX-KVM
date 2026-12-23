@@ -83,6 +83,8 @@ public partial class App : Application
                 Ultax.MainWindow.CheckModeUI();
                 Ultax.MainWindow.CheckLocationUI();
                 Ultax.MainWindow.CheckDeskUI();
+                Ultax.MainWindow.CheckSensitivityUI();
+                Ultax.MainWindow.CheckQualityUI();
                 Ultax.MainWindow.CheckCards(false);
                 DropCheck.CheckFileList();
                 Task.Run(SelfTest.Run).GetAwaiter().GetResult();
@@ -144,7 +146,7 @@ public partial class App : Application
         }
         Console.WriteLine("PASS control window layouts (manual and edge).");
         double minimum = double.PositiveInfinity;
-        const int states = 54;
+        const int states = 56;
         Size[] sizes = [new(1120,744), new(952,628), new(853,480), new(500,440)];
         for (int i = 0; i < states * sizes.Length; ++i)
         {

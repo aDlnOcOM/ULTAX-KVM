@@ -69,6 +69,8 @@ public partial class MainWindow
             AddButton(actions, "Сбросить", () => board.Edit(DeskLayout.Create(a, b)));
         }
         AddButton(actions, "Определить экраны", IdentifyMonitors);
+        if (owner && session?.SupportsAdaptive != false)
+            AddButton(actions, "Чувствительность", () => Switch(View.Options));
         var info = Text("");
         info.Margin = new(0,15,0,0);
         panel.Children.Add(info);
@@ -151,7 +153,8 @@ public partial class MainWindow
         peerName = "STUDIO-PC";
         protocol = "TLS 1.3";
         link = new Link(controller, new SelfTest.FakeInput(), mappedEdges: true, edgePairs: true, desktop: true)
-            { SupportsDesk = true };
+            { SupportsDesk = true, SupportsAdaptive = true };
+        if (page == 55) monitorSpeeds = new() { [1] = 85, [3] = 145 };
         ScreenSpec[] a = [new(1, 1, 0, 0, 3840, 2160, 0, 150), new(2, 2, 3840, 0, 1080, 1920, 90, 125)];
         ScreenSpec[] b = [new(3, 1, 0, 0, 1920, 1080, 0, 100)];
         Display[] ToDisplays(ScreenSpec[] list) => list.Select((s,i) =>

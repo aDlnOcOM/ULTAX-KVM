@@ -1,5 +1,5 @@
 // Opt-in local experiment. Exercise the same Media Foundation transforms with
-// synthetic pixels. The production API and the network keep their 1080p limit.
+// synthetic pixels. The managed tests also exercise the production entry points.
 #include "../src/native/h264.cpp"
 #include <chrono>
 #include <cstdio>

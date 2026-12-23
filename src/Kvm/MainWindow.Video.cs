@@ -20,7 +20,9 @@ public partial class MainWindow
     private VirtualDisplay? displayLease;
     private CancellationTokenSource? addingDisplay;
     private bool DisplayPending => displayLease != null || addingDisplay != null || waitingKeys != null || CheckingLayout;
-    private int resolution = 1080, videoMbps = 8;
+    private int resolution, videoMbps = -1;
+    private VideoState? activeFormat;
+    private VideoLimit? liveLimit;
     private bool videoSupported, adapterPresent, videoReady;
     private string videoNotice = "";
     private VideoRoute currentVideo;
@@ -133,7 +135,7 @@ public partial class MainWindow
             chosenScreen = target;
             if (show)
             {
-                var size = target.Fit(resolution);
+                var size = target.Fit(VideoQuality.Ceiling(resolution, session.SupportsAdaptive));
                 if (!session.OfferVideo(size.Width, size.Height))
                     throw new VideoFailure("Не удалось запросить показ. Верните управление на этот ПК.");
             }
@@ -213,7 +215,7 @@ public partial class MainWindow
             videoNotice = "Выберите доступный экран.";
         else
         {
-            var size = chosenScreen.Fit(resolution);
+            var size = chosenScreen.Fit(VideoQuality.Ceiling(resolution, link.SupportsAdaptive));
             videoNotice = link.OfferVideo(size.Width, size.Height) ? "" : "Сначала верните управление на этот ПК.";
         }
         Switch(View.Video);
@@ -224,9 +226,13 @@ public partial class MainWindow
     {
         var ct = session.VideoToken(route);
         int targetRate = videoMbps;
-        void Mode(VideoMode mode) => Dispatcher.InvokeAsync(() =>
+        var limit = liveLimit = session.Controller && session.SupportsAdaptive ? new VideoLimit() : null;
+        void FormatChanged(VideoState state) => Dispatcher.InvokeAsync(() =>
         {
-            if (session == link && currentVideo == route && !ct.IsCancellationRequested) selectedVideo = mode;
+            if (session != link || currentVideo != route || ct.IsCancellationRequested) return;
+            activeFormat = state;
+            selectedVideo = state.Mode;
+            if (videoReady && current == View.Video) Switch(current);
         });
         var interval = new Stopwatch();
         int frames = 0;
@@ -234,7 +240,7 @@ public partial class MainWindow
         double totalMs = 0;
         void Report(VideoSample sample)
         {
-            if (!interval.IsRunning) { Mode(sample.Mode); interval.Start(); return; }
+            if (!interval.IsRunning) { interval.Start(); return; }
             if (sample.Bytes > 0)
             {
                 frames++;
@@ -281,8 +287,8 @@ public partial class MainWindow
             {
                 using var stream = await Pairing.OpenVideo(pair, session.Controller, route, local, peer, ct, session: session);
                 if (session.Controller && display != null)
-                    await VideoStream.Send(stream, display, route, () => Dispatcher.InvokeAsync(Ready), ct, targetRate, Report);
-                else if (!session.Controller) await VideoStream.Receive(stream, route, Present, ct, Mode);
+                    await VideoStream.Send(stream, display, route, () => Dispatcher.InvokeAsync(Ready), ct, targetRate, Report, FormatChanged, limit);
+                else if (!session.Controller) await VideoStream.Receive(stream, route, Present, ct, changed: FormatChanged, report: Report);
                 else throw new VideoFailure("Выбранный экран недоступен.");
             }, ct);
         }
@@ -407,6 +413,8 @@ public partial class MainWindow
         old?.Close();
         videoReady = false;
         selectedVideo = null;
+        activeFormat = null;
+        liveLimit = null;
         metricLabels = [];
         metricValues = ["—", "—", "—"];
     }
@@ -469,10 +477,13 @@ public partial class MainWindow
                 VideoMode.Jpeg => "JPEG    ·    до 15 кадров/с",
                 _ => route.Accepted ? "Проверка кодека" : "Ожидание согласия"
             };
-            var line = Text($"{(controller ? chosenScreen?.Label + "    ·    " : "")}{route.Width} × {route.Height}    ·    {format}");
+            var actual = activeFormat?.Size ?? route;
+            var line = Text($"{(controller ? chosenScreen?.Label + "    ·    " : "")}{actual.Width} × {actual.Height}    ·    {format}");
             line.Foreground = Paint.B("#F2C681");
             line.Margin = new(0,15,0,0);
             state.Children.Add(line);
+            if (activeFormat is { Explanation.Length: > 0 } change)
+                state.Children.Add(Text(change.Explanation));
             var buttons = Row(state);
             if (!controller && !route.Accepted)
             {
@@ -483,7 +494,8 @@ public partial class MainWindow
                 () => link?.StopVideo(route.Id), route.Accepted);
             if (displayLease != null)
                 RenderWindowReturn(displayLease);
-            if (videoReady && controller) RenderVideoMetrics();
+            if (videoReady && liveLimit is { } live) RenderLiveQuality(route, live);
+            if (videoReady) RenderVideoMetrics();
             Section("Просмотр на втором ПК", "F11 включает и выключает полный экран. Esc в окне просмотра завершает показ. Звук и буфер обмена работают независимо.");
             return;
         }
@@ -501,12 +513,28 @@ public partial class MainWindow
         var choices = new WrapPanel { Margin = new(0,14,0,0) };
         source.Children.Add(choices);
         foreach (var screen in screens.Append(Display.Pattern)) AddDisplayChoice(choices, screen);
-        var options = Row(source);
-        foreach (int limit in new[] { 720, 1080 })
+        bool modern = link?.SupportsAdaptive != false;
+        int ceiling = VideoQuality.Ceiling(resolution, modern);
+        string detail = modern ?
+            "Авто использует разрешение источника до 4K. Выберите предел вручную, чтобы ограничить качество. При перегрузке оно снизится, затем восстановится до этого предела." :
+            "Второй ПК поддерживает до 1080p. Для 4K и автоматической смены качества обновите оба ПК.";
+        if (chosenScreen is { Available: true } selected)
         {
-            var button = AddButton(options, limit + "p", () => { resolution = limit; Switch(View.Video); SaveOptions(); }, resolution == limit);
-            AutomationProperties.SetName(button, $"До {limit}p" + (resolution == limit ? ", выбрано" : ""));
+            var size = selected.Fit(ceiling);
+            detail += $" Для этого источника доступно до {size.Width} × {size.Height}.";
         }
+        var limits = Section("Качество трансляции", detail);
+        var choicesRow = Row(limits);
+        foreach (int limit in VideoQuality.Levels.Prepend(0))
+        {
+            string title = VideoQuality.Label(limit);
+            bool active = resolution == limit;
+            var button = AddButton(choicesRow, title, () => { resolution = limit; Switch(View.Video); SaveOptions(); }, active);
+            button.IsEnabled = modern || limit <= 1080;
+            button.Padding = new(11, 6, 11, 6);
+            AutomationProperties.SetName(button, (limit == 0 ? title : $"До {title}") + (active ? ", выбрано" : ""));
+        }
+        var options = Row(limits);
         AddButton(options, "Обновить", () => { videoNotice = ""; LoadScreens(); Switch(View.Video); });
         if (link == null) AddButton(options, "Подключить ПК", () => Switch(View.Connection), true);
         else AddButton(options, "Начать показ", BeginVideo, true).IsEnabled = chosenScreen?.Available == true;
@@ -515,13 +543,14 @@ public partial class MainWindow
 
         var quality = Section("Кодирование", videoMbps == 0 ?
             "JPEG передаёт до 15 кадров/с. Размер каждого кадра зависит от изображения." :
-            "H.264 передаёт до 30 кадров/с. Если кодек недоступен, программа выберет JPEG.");
+            "H.264 передаёт до 30 кадров/с. Авто подбирает битрейт по размеру кадра. Можно ограничить его вручную. Если кодек недоступен, программа выберет JPEG.");
         var rates = Row(quality);
-        foreach (int value in new[] { 4, 8, 16, 0 })
+        foreach (int value in new[] { -1, 4, 8, 16, 32, 48, 0 })
         {
-            string label = value == 0 ? "JPEG" : value + " Мбит/с";
+            string label = value == -1 ? "Авто" : value == 0 ? "JPEG" : value + " Мбит/с";
             var option = AddButton(rates, label, () => { videoMbps = value; Switch(View.Video); SaveOptions(); },
                 value == videoMbps);
+            option.IsEnabled = modern || value <= 16;
             AutomationProperties.SetName(option, (value > 0 ? "H.264, " : "") + label +
                 (value == videoMbps ? ", выбрано" : ""));
         }
@@ -550,12 +579,35 @@ public partial class MainWindow
         extension.Children.Add(note);
     }
 
+    private void RenderLiveQuality(VideoRoute route, VideoLimit live)
+    {
+        var steps = new VideoQuality(route).Steps;
+        if (steps.Length == 1) return;
+        var card = Section("Предел на время показа",
+            $"Авто — до {route.Width} × {route.Height}. При перегрузке качество может снизиться. Профиль сохранит исходный предел.");
+        var row = Row(card);
+        for (int i = 0; i < steps.Length; ++i)
+        {
+            int index = i;
+            string label = i == 0 ? "Авто" : $"{steps[i].Width} × {steps[i].Height}";
+            var option = AddButton(row, label, () =>
+            {
+                if (live != liveLimit) return;
+                live.Step = index;
+                Switch(View.Video);
+            }, i == live.Step);
+            option.Padding = new(11, 6, 11, 6);
+            AutomationProperties.SetName(option, $"Предел показа, {label}" + (i == live.Step ? ", выбрано" : ""));
+        }
+    }
+
     private void RenderVideoMetrics()
     {
         var panel = Section("Передача за последнюю секунду",
+            !controller ? "Время обработки включает приём данных, декодирование и передачу кадра в окно просмотра." :
             "Время до подтверждения включает обработку кадра и обмен по сети. Вывод на панель монитора не учитывается.");
         var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3, Margin = new(0,15,0,0) };
-        string[] captions = ["Кадров/с", "Поток, Мбит/с", "До подтверждения, мс"];
+        string[] captions = ["Кадров/с", "Поток, Мбит/с", controller ? "До подтверждения, мс" : "Обработка, мс"];
         metricLabels = new TextBlock[3];
         for (int i = 0; i < 3; ++i)
         {
@@ -605,7 +657,7 @@ public partial class MainWindow
         controller = page != 19;
         peerName = controller ? "LAPTOP-B" : "DESKTOP-A";
         protocol = "TLS 1.3";
-        link = new Link(controller, new DesktopInput());
+        link = new Link(controller, new DesktopInput()) { SupportsAdaptive = page != 24 };
         link.EnableVideo(true);
         videoSupported = true;
         screens = [new(1, 2560, 1440, 1, "DISPLAY1", "Основной монитор", "1"),
@@ -627,11 +679,18 @@ public partial class MainWindow
             if (page == 27) checking = new();
             if (page == 29) { quickSource = new(Display.Pattern); Switch(View.Home); return; }
         }
+        if (page == 54)
+        {
+            chosenScreen = Display.Pattern;
+            resolution = 2160;
+        }
         if (page == 21)
         {
             link.Receive(new(Op.VideoAccept, 1, 1920, 1080));
             videoReady = true;
             selectedVideo = VideoMode.Hardware;
+            activeFormat = new(link.Video with { Width = 1280, Height = 720 }, VideoMode.Hardware, VideoReason.Throughput);
+            liveLimit = new();
             metricValues = ["29,6", "3,57", "12,6"];
         }
         currentVideo = link.Video;

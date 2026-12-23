@@ -29,7 +29,7 @@ public partial class MainWindow
         Guard: guardSize, From: zoneFrom, To: zoneTo, Exclusions: exclusions, Volume: volume, Resolution: resolution,
         VideoMbps: videoMbps, EdgeDisplay: edgePath, SecondDisplay: secondPath,
         Clipboard: clipboardMode, MatchPointer: matchPointer, Bindings: bindings, OutputId: pinnedOutput, Desk: savedDesk,
-        InboxMiB: inboxMiB);
+        InboxMiB: inboxMiB, PointerSpeeds: monitorSpeeds.Count == 0 ? null : new(monitorSpeeds));
 
     private void LoadProfiles()
     {
@@ -66,6 +66,7 @@ public partial class MainWindow
         deviceNotice = "";
         bindings = opt.Shortcuts;
         speed = opt.Speed / 100.0;
+        monitorSpeeds = opt.PointerSpeeds == null ? [] : new(opt.PointerSpeeds);
         edge = opt.Side;
         edgePath = opt.EdgeDisplay;
         secondPath = opt.SecondDisplay;

@@ -7,13 +7,46 @@ internal enum VideoMode { Jpeg, Hardware, Software }
 internal readonly record struct VideoSample(VideoMode Mode, int Sequence, int Bytes, double Milliseconds);
 
 // Version 1 has no format exchange. Version 2 tests a synthetic grey frame
-// before screen capture starts. Both endpoints keep the tested codec state.
+// before screen capture starts. Version 3 repeats that handshake at each
+// approved resolution change. Both endpoints keep the tested codec state.
 internal sealed class VideoNegotiation : IDisposable
 {
     private H264? codec;
     internal VideoMode Mode { get; private set; }
     internal H264? Codec => codec;
     internal int FrameRate => Mode == VideoMode.Jpeg ? 15 : 30;
+
+    internal VideoState Configure(Stream stream, VideoQuality quality, int mbps, CancellationToken ct)
+    {
+        bool resize = Pairing.CanResize(stream);
+        do
+        {
+            Dispose();
+            var route = quality.Current;
+            if (resize)
+            {
+                var header = new byte[Frame.Length];
+                new Frame(Op.VideoSize, route.Id, route.Width | ((int)quality.Reason << 16), route.Height).Write(header);
+                stream.WriteAsync(header, ct).AsTask().GetAwaiter().GetResult();
+            }
+            var rate = quality.ForceJpeg ? 0 : VideoQuality.Bitrate(route, mbps);
+            Sender(stream, route, resize ? rate : mbps < 0 ? rate : Math.Min(20, mbps), ct);
+            if (!resize || rate == 0 || Mode != VideoMode.Jpeg || Math.Max(route.Width, route.Height) <= 1280 ||
+                !quality.Reduce(VideoReason.Codec)) return new(route, Mode, quality.Reason);
+        } while (true);
+    }
+
+    internal VideoState Resize(Stream stream, VideoQuality quality, Frame header, CancellationToken ct, bool allowH264)
+    {
+        int width = header.X & 65535;
+        var reason = (VideoReason)(header.X >> 16);
+        var next = quality.Current with { Width = width, Height = header.Y };
+        if (header.Kind != Op.VideoSize || header.Id != next.Id || !Enum.IsDefined(reason) || !quality.Steps.Contains(next))
+            throw new InvalidDataException("Unapproved video size.");
+        Dispose();
+        Receiver(stream, next, ct, allowH264);
+        return new(next, Mode, reason);
+    }
 
     public void Dispose()
     {
@@ -72,7 +105,7 @@ internal sealed class VideoNegotiation : IDisposable
         stream.ReadExactlyAsync(header, token).AsTask().GetAwaiter().GetResult();
         var offer = Frame.Read(header);
         if (offer.Kind != Op.VideoFormat || offer.Id != route.Id || !Enum.IsDefined((VideoMode)offer.X) ||
-            offer.Y is < 0 or > VideoStream.MaxBytes || (offer.X == 0) != (offer.Y == 0))
+            offer.Y < 0 || offer.Y > route.FrameLimit || (offer.X == 0) != (offer.Y == 0))
             throw new InvalidDataException();
         if (offer.Y > 0)
         {
