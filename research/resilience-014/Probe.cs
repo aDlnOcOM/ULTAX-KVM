@@ -109,7 +109,7 @@ internal static partial class SelfTest
         var input = new FakeInput();
         Link Side(bool control) => new(control, control ? new FakeInput() : input,
             mappedEdges: true, edgePairs: true, desktop: true)
-            { SupportsDesk = true, SupportsFiles = true, SupportsAdaptive = true, MediaPorts = new() };
+            { SupportsDesk = true, SupportsFiles = true, SupportsAdaptive = true, SupportsMappedReturn = true, MediaPorts = new() };
         using var a = Side(true);
         using var b = Side(false);
         void Exchange()
@@ -220,8 +220,18 @@ internal static partial class SelfTest
         int originalPort = b.ControlPort;
         b.PublishScreens(Simulated(right), right);
         bool unchanged = b.IsClosed;
+        int applied = input.Count;
+        a.Send(Op.Button, 0, 1);
         b.PublishScreens(Simulated(right), [right[0] with { Scale = 150 }]);
+        Exchange();
+        Require(!a.Active && !b.Active && input.Count == applied && !input.Down, "Discard input from invalidated layout");
         Console.WriteLine($"receiver active-route closed-same-inventory={unchanged} closed-dpi-change={b.IsClosed} released={!input.Down} control-port-unchanged={originalPort == b.ControlPort}");
+        a.ConfigureDesk(DeskLayout.Create(left, right), new(Edge.Right, 0, 0), true);
+        Exchange();
+        Require(a.Edges.Ready && b.Edges.Ready, "Restore after DPI update");
+        a.Request();
+        Exchange();
+        Console.WriteLine($"receiver dpi-recovery stale-input=ignored map-ready={b.Edges.Ready} manual-return={a.CanReturnViaMap && b.CanReturnViaMap}");
     }
 
     private static void ProbeGates()
