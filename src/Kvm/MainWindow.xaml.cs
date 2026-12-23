@@ -384,12 +384,15 @@ public partial class MainWindow : Window
             if (controlEndpoint != null)
             {
                 box.Children.Add(Text($"Профиль {ProfileName}    ·    Этот ПК {LocalAddress}    ·    Управление {controlEndpoint}"));
-                string channel = link.MediaPorts == null ? "Старая версия на втором ПК. У звука и видео фиксированные порты." :
-                    "Звук и видео используют свободные порты профиля.";
-                var line = Text(channel);
-                box.Children.Add(line);
-                portInfo = line;
+                portInfo = Text("");
+                box.Children.Add(portInfo);
                 RenderActivePorts();
+                if (controller && Selected is { } saved &&
+                    (controlEndpoint.Port != saved.Plan.Primary || controlEndpoint.Port != saved.LastPort))
+                {
+                    var activeLink = link;
+                    AddButton(Row(box), $"Сохранить порт {controlEndpoint.Port} в профиле", () => SaveConnectedPort(activeLink));
+                }
             }
             var buttons = Row(box);
             if (controller && link.SupportsDesk && !link.SupportsMappedReturn)
@@ -437,7 +440,7 @@ public partial class MainWindow : Window
             }
             return;
         }
-        var connect = Section("Управлять вторым ПК", $"Профиль «{ProfileName}». Введите IPv4 второго ПК или адрес с портом. Основной порт {CurrentPort}.");
+        var connect = Section("Управлять вторым ПК", $"Профиль «{ProfileName}». Основной порт {CurrentPort}. Введите IPv4 второго ПК. Порт после адреса действует один раз. Его можно сохранить после подключения.");
         if (Selected != null)
         {
             var selection = Row(connect);
@@ -504,8 +507,8 @@ public partial class MainWindow : Window
         var profile = Selected;
         var plan = profile?.Plan ?? new PortPlan();
         int preferred = explicitPort != 0 ? explicitPort : profile?.LastPort ?? 0;
-        if (explicitPort != 0 && !plan.Candidates(plan.Primary).Contains(explicitPort))
-            plan = plan with { Primary = explicitPort };
+        // An explicit destination is exact. Keep the profile's media reserves separate.
+        var dialPlan = explicitPort == 0 ? plan : new PortPlan(explicitPort, "");
         IPAddress? local = null;
         if (initiating && profile is { LocalAddress.Length: > 0 })
         {
@@ -559,7 +562,7 @@ public partial class MainWindow : Window
                 });
                 return await decision;
             }
-            using var connected = await Task.Run(() => Lan.Establish(ip, initiating, local, plan, preferred,
+            using var connected = await Task.Run(() => Lan.Establish(ip, initiating, local, dialPlan, preferred,
                 book.LocalId, profile?.DeviceId ?? Guid.Empty, Confirm, Progress, ct, trust), ct);
             var pair = connected.Pair;
             var stream = pair.Stream;
@@ -575,7 +578,7 @@ public partial class MainWindow : Window
             protocol = stream.SslProtocol == SslProtocols.Tls13 ? "TLS 1.3" : "TLS 1.2";
             localEndpoint = connected.Local;
             controlEndpoint = initiating ? connected.Remote : connected.Local;
-            var key = book.Confirm(selection, pair.Device, peerName, connected.Remote, connected.Local, initiating, plan, trust);
+            var key = book.Confirm(selection, pair.Device, peerName, connected.Remote, connected.Local, initiating, plan, trust, explicitPort);
             SelectProfile(key);
             if (!Persist())
             {
@@ -586,7 +589,8 @@ public partial class MainWindow : Window
                 pair.SupportsEdgeMap, pair.SupportsPairs, pair.SupportsV8)
                 { SupportsDesk = pair.SupportsDesk, SupportsFiles = pair.SupportsFiles,
                     SupportsAdaptive = pair.SupportsAdaptive, SupportsMappedReturn = pair.SupportsMappedReturn, Trace = handoffs,
-                    SessionId = pair.SessionId, ControlPort = controlEndpoint.Port, MediaPorts = pair.SupportsPorts ? plan : null };
+                    SessionId = pair.SessionId, SupportsMediaRetry = pair.SupportsMediaRetry,
+                    ControlPort = controlEndpoint.Port, MediaPorts = pair.SupportsPorts ? plan : null };
             link = session;
             RecordWindowState();
             if (background) tray?.Notify("Доверенный ПК подключён · " + ProfileName);
@@ -595,6 +599,13 @@ public partial class MainWindow : Window
             ConnectClipboard(session);
             ConnectFiles(session, pair, connected.Local.Address, connected.Remote.Address);
             ConnectEdges(session);
+            session.InputOverloaded += () => Dispatcher.InvokeAsync(() =>
+            {
+                if (link != session || session.Active) return;
+                const string message = "Сеть не успела передать ввод. Управление вернулось на этот ПК. Повторите переход.";
+                Footer.Text = message;
+                if (!IsVisible) tray?.Notify(message);
+            });
             session.Changed += on => Dispatcher.InvokeAsync(() =>
             {
                 if (link != session || session.Active != on) return;
@@ -614,6 +625,7 @@ public partial class MainWindow : Window
         {
             result = e switch
             {
+                TimeoutException when link != null => "Второй ПК перестал отвечать. Ввод на этом ПК. Проверьте сеть и повторите подключение.",
                 UnexpectedDevice when background => "Доверие не подтверждено. Фоновый приём остановлен. Активируйте профиль и сверьте код.",
                 UnexpectedDevice => "По этому адресу ответил другой ПК. Проверьте профиль или выберите «Новый ПК».",
                 PairingRejected => "Соединение отклонено.",
@@ -630,6 +642,8 @@ public partial class MainWindow : Window
             if (background) NetworkChange.NetworkAddressChanged -= NetworkChanged;
             if (connecting == attempt)
             {
+                if (link?.ControlOverflow == true)
+                    result = "Очередь связи переполнена. Ввод на этом ПК. Подключитесь заново.";
                 if (background && !IsVisible) tray?.Notify(result);
                 Cancel(result);
             }
@@ -774,7 +788,26 @@ public partial class MainWindow : Window
 
     internal void PreviewPage(int page)
     {
-        if (page == 54) PreviewVideo(page);
+        if (page is 56 or 57)
+        {
+            PreviewPage(12);
+            var saved = Selected! with { LastPort = 24835 };
+            book.Items[selectedId] = saved;
+            controller = true;
+            controlEndpoint = new(IPAddress.Parse(saved.Address), 25991);
+            peerName = "LAPTOP-B";
+            protocol = "TLS 1.3";
+            link = new Link(true, new DesktopInput())
+                { ControlPort = controlEndpoint.Port, MediaPorts = saved.Plan, SupportsMediaRetry = page == 57 };
+            if (page == 57)
+            {
+                link.EnableVideo(true);
+                link.OfferVideo(1280, 720);
+                link.Receive(link.Video.Hello);
+            }
+            Switch(View.Connection);
+        }
+        else if (page == 54) PreviewVideo(page);
         else if (page == 55) { PreviewDesk(page); Switch(View.Options); }
         else if (page == 53) { PreviewPage(12); Switch(View.Clipboard); }
         else if (page >= 47) PreviewDesk(page);

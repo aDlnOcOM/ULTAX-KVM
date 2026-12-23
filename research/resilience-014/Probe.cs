@@ -13,7 +13,7 @@ internal sealed partial class Link
     internal int ForwardTo(Link peer)
     {
         int count = 0;
-        while (output.Reader.TryRead(out var frame))
+        while (output.TryRead(out var frame))
         {
             peer.Receive(frame, frame.Body);
             count++;
@@ -275,18 +275,20 @@ internal static partial class SelfTest
         var other = copy.Confirm(Guid.Empty, device, "Lab", new(IPAddress.Parse("192.168.2.4"), 25990),
             new(IPAddress.Parse("192.168.2.3"), 50001), true, new(25990), new(Guid.NewGuid()));
         Console.WriteLine($"profile unselected new-profile={other != profile} original-unchanged={copy.Items[profile] == home}");
-        // Connect passes the explicitly overridden plan to Confirm after success.
+        // A one-time connection must not change the next automatic dial.
         copy.Confirm(profile, device, "Lab", new(IPAddress.Parse("192.168.1.4"), 25991),
-            local, true, home.Plan with { Primary = 25991 }, new(profile));
+            local, true, home.Plan, new(profile), oneTimePort: 25991);
         copy.Save(path);
         var again = Profiles.Load(path);
-        Console.WriteLine($"profile explicit-port saved-primary={again.Items[profile].Plan.Primary} other-primary={again.Items[other].Plan.Primary}");
+        Require(again.Items[profile].Plan == home.Plan && again.Items[profile].LastPort == home.LastPort, "One-time port");
+        Console.WriteLine($"profile explicit-port saved-primary={again.Items[profile].Plan.Primary} next={again.Items[profile].LastPort} other-primary={again.Items[other].Plan.Primary}");
     }
 
     private static void ProbeQueue()
     {
         using var a = new Link(true, new FakeInput(), desktop: true);
-        using var b = new Link(false, new FakeInput(), desktop: true);
+        var input = new FakeInput();
+        using var b = new Link(false, input, desktop: true);
         a.Request();
         a.ForwardTo(b);
         b.ForwardTo(a);
@@ -296,6 +298,18 @@ internal static partial class SelfTest
         int depth = a.QueueDepth;
         a.Send(Op.PixelMove, 1, 0);
         Console.WriteLine($"writer paused depth={depth} closed-at-512={full} closed-at-513={a.IsClosed}");
+        Require(a.ForwardTo(b) == 33 && a.Active, "513 straight movements");
+        a.Send(Op.Button, 0, 1);
+        a.ForwardTo(b);
+        Require(input.Down, "Button before overload");
+        int applied = input.Count;
+        for (int i = 0; i < 1024; i++) a.Send(Op.PixelMove, i % 2 == 0 ? 1 : -1, 0);
+        a.ForwardTo(b);
+        Require(!a.IsClosed && !a.Active && !b.Active && !input.Down && input.Count == applied, "Overload release");
+        a.Request();
+        a.ForwardTo(b);
+        b.ForwardTo(a);
+        Console.WriteLine($"writer reversals=1024 released={!input.Down} late-input={input.Count - applied} new-grant={a.Active && b.Active}");
     }
 
     // Measure a stalled dispatcher independently of focus, the tray and any real mouse.
@@ -355,13 +369,13 @@ internal static partial class SelfTest
             else
             {
                 try { await sending; throw new InvalidOperationException("Missing ACK accepted"); }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                catch (VideoFrameTimeout error) when (error.AwaitingAck && !ct.IsCancellationRequested)
                 {
-                    Console.WriteLine($"video TLS same-channel frame=2 payload=ok ACK=withheld timeout-ms={watch.ElapsedMilliseconds}");
+                    Console.WriteLine($"video TLS same-channel frame=2 payload=ok ACK=withheld error=ack-timeout timeout-ms={watch.ElapsedMilliseconds}");
                 }
             }
         }
-        await ProbeRefusal(left, ct);
+        await ProbeRefusal(left, right, ct);
         await ProbeViewer(left, right, ct);
         await ProbeHeartbeat(left.Stream, right.Stream, ct);
     }
@@ -390,44 +404,63 @@ internal static partial class SelfTest
             await await Task.WhenAny(blocked.Task, reading, sending).WaitAsync(ct);
             var watch = Stopwatch.StartNew();
             try { await sending; throw new InvalidOperationException("Viewer timeout missing"); }
-            catch (OperationCanceledException) when (!worker.IsCancellationRequested)
+            catch (VideoFrameTimeout error) when (error.AwaitingAck && !worker.IsCancellationRequested)
             {
-                Console.WriteLine($"video TLS JPEG decoded={count} presentation-2=blocked sender-timeout-ms={watch.ElapsedMilliseconds}");
+                Console.WriteLine($"video TLS JPEG decoded={count} presentation-2=blocked error=ack-timeout sender-timeout-ms={watch.ElapsedMilliseconds}");
             }
         }
         finally
         {
             worker.Cancel();
             try { await Task.WhenAll(reading, sending); }
+            catch (VideoFrameTimeout error) when (error.AwaitingAck && !ct.IsCancellationRequested) { }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
         }
     }
 
-    private static async Task ProbeRefusal(PairedConnection pair, CancellationToken ct)
+    private static async Task ProbeRefusal(PairedConnection left, PairedConnection right, CancellationToken ct)
     {
         var ip = IPAddress.Loopback;
         using var closed = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
             { ExclusiveAddressUse = true };
-        closed.Bind(new IPEndPoint(ip, 0)); // exclusive to the test, deliberately no Listen
+        closed.Bind(new IPEndPoint(ip, 0)); // Exclusive to the test, deliberately no Listen.
         int port = ((IPEndPoint)closed.LocalEndPoint!).Port;
-        using var spare = new TcpListener(ip, 0);
-        spare.Start();
-        int reserve = ((IPEndPoint)spare.LocalEndpoint).Port;
-        using var a = new Link(true, new FakeInput()) { MediaPorts = new(Lan.Port, reserve.ToString()) };
+        int reserve = TestPort();
+        var plan = new PortPlan(Lan.Port, reserve.ToString());
+        using var a = new Link(true, new FakeInput()) { MediaPorts = plan, SupportsMediaRetry = left.SupportsMediaRetry };
+        using var b = new Link(false, new FakeInput()) { MediaPorts = plan, SupportsMediaRetry = right.SupportsMediaRetry };
         a.EnableVideo(true);
+        b.EnableVideo(true);
         Require(a.OfferVideo(1280, 720), "Port offer");
-        a.Receive(a.Video.Hello);
-        a.Receive(new(Op.VideoEndpoint, a.Video.Id, 0, port));
+        a.ForwardTo(b);
+        Require(b.AcceptVideo(b.Video), "Video accepted");
+        using var attempt = new CancellationTokenSource();
+        b.AnnounceEndpoint(b.Video.Hello, port, attempt);
+        b.ForwardTo(a);
         var watch = Stopwatch.StartNew();
-        try
+        var opening = Pairing.OpenVideo(left, true, a.Video, ip, ip, ct, port, session: a);
+        while (!attempt.IsCancellationRequested)
         {
-            using var channel = await Pairing.OpenVideo(pair, true, a.Video, ip, ip, ct, port, session: a);
-            throw new InvalidOperationException("Closed listener connected");
+            if (opening.IsCompleted) throw new InvalidOperationException("Expected a refusal", opening.Exception);
+            a.ForwardTo(b);
+            await Task.Delay(5, ct);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            Console.WriteLine($"video refused timeout-ms={watch.ElapsedMilliseconds} spare-contacted={spare.Pending()} control-closed={a.IsClosed}");
-        }
+        Require(a.ActiveVideoPort == 0 && b.ActiveVideoPort == 0, "Unconfirmed ports stay hidden");
+        var listening = Pairing.OpenVideo(right, false, b.Video, ip, ip, ct, reserve, session: b);
+        b.ForwardTo(a);
+        using var tx = await opening;
+        using var rx = await listening;
+        await tx.WriteAsync(new byte[] { 123 }, ct);
+        var data = new byte[1];
+        await rx.ReadExactlyAsync(data, ct);
+        Require(data[0] == 123 && tx.IsMutuallyAuthenticated && rx.IsMutuallyAuthenticated &&
+            a.ActiveVideoPort == reserve && b.ActiveVideoPort == reserve, "Mutual TLS on reserve");
+        a.StopVideo(a.Video.Id);
+        a.ForwardTo(b);
+        a.Request();
+        a.ForwardTo(b);
+        b.ForwardTo(a);
+        Console.WriteLine($"video refused recovery-ms={watch.ElapsedMilliseconds} reserve-TLS=ok control-active={a.Active && b.Active}");
     }
 
     private static async Task ProbeHeartbeat(Stream tx, Stream rx, CancellationToken ct)

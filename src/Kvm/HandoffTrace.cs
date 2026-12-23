@@ -12,7 +12,8 @@ internal enum HandoffStep
     Returned, FocusDenied, LayoutDenied, PointerRestricted, PlacementDenied, Disconnected,
     Parked, ParkSkipped, Restored, ManualEntry, ReturnBusy, StaleMap, FocusChanged,
     LeftEdge, InputBusy, MouseUnavailable, QueueFull, GrantTimeout, HeartbeatTimeout,
-    WindowHidden, WindowVisible, WindowMinimized, InventoryChanged, FileStarted, FileEnded, FileCancelled, FileFailed
+    WindowHidden, WindowVisible, WindowMinimized, InventoryChanged, FileStarted, FileEnded, FileCancelled, FileFailed,
+    AudioPortRetry, VideoPortRetry, FilePortRetry
 }
 
 // Diagnostic data is deliberately typed. It cannot contain application names,

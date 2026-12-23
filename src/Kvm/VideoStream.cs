@@ -57,6 +57,13 @@ internal static class VideoDevice
 
 internal sealed class VideoFailure(string message) : Exception(message);
 
+internal sealed class VideoFrameTimeout(int sequence, bool awaitingAck) : TimeoutException(awaitingAck
+    ? $"Кадр {sequence} отправлен. ПК B не подтвердил показ в срок. Снизьте качество трансляции."
+    : $"Не удалось отправить кадр {sequence} за 5 с. Проверьте сеть или снизьте качество трансляции.")
+{
+    internal bool AwaitingAck => awaitingAck;
+}
+
 internal static class VideoStream
 {
     internal const int MaxBytes = 4 * 1024 * 1024;
@@ -237,9 +244,18 @@ internal static class VideoStream
         var token = deadline.Token;
         var header = new byte[Frame.Length];
         new Frame(Op.VideoFrame, id, sequence, data.Length).Write(header);
-        await stream.WriteAsync(header, token).ConfigureAwait(false);
-        if (data.Length > 0) await stream.WriteAsync(data, token).ConfigureAwait(false);
-        await stream.ReadExactlyAsync(header, token).ConfigureAwait(false);
+        bool awaitingAck = false;
+        try
+        {
+            await stream.WriteAsync(header, token).ConfigureAwait(false);
+            if (data.Length > 0) await stream.WriteAsync(data, token).ConfigureAwait(false);
+            awaitingAck = true;
+            await stream.ReadExactlyAsync(header, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new VideoFrameTimeout(sequence, awaitingAck);
+        }
         var reply = Frame.Read(header);
         if (reply == new Frame(Op.VideoAck, id, sequence)) return true;
         if (Pairing.CanResize(stream) && reply == new Frame(Op.VideoAck, id, sequence, 1)) return false;

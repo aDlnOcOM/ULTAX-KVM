@@ -72,6 +72,14 @@ internal static partial class SelfTest
                 read.Items[firstId].Options == specific && read.Hosts[first] == "NEW-NAME" &&
                 read.Items[firstId].Label == "Ноутбук", "restore controller endpoint after a machine rename");
             bool badPort = false;
+            config.Confirm(firstId, first, "NEW-NAME", new(home, 25000), new(local, 50107), true, plan, oneTimePort: 25000);
+            config.Save(path);
+            var once = Profiles.Load(path).Items[firstId];
+            Verify(once.Plan == plan && once.LastPort == backupPort && once.Plan.DialOrder(once.LastPort)[0] == backupPort,
+                "a one-time destination changes neither the primary nor the last working port");
+            var saved = once.SaveControlPort(backupPort);
+            Verify(saved.Valid && saved.Plan == new PortPlan(backupPort, "24836") && saved.LastPort == backupPort &&
+                saved.Options == once.Options, "saving an active reserve explicitly removes it from the reserve list");
             try { config.Confirm(nextId, next, "WRONG", new(home, 50107), new(local, 50000), true, plan); }
             catch (InvalidDataException) { badPort = true; }
             Verify(badPort && read.LastId == config.LastId && config.Hosts[next] == "WORK",

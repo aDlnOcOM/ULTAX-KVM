@@ -111,45 +111,18 @@ internal static partial class Pairing
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(7));
         var token = deadline.Token;
-        var negotiated = pair.SupportsPorts ? session?.MediaPorts : null;
+        Link? negotiated = pair.SupportsPorts && session?.MediaPorts != null ? session : null;
+        bool retry = pair.SupportsMediaRetry && negotiated?.SupportsMediaRetry == true;
         Socket socket;
-        if (!controller)
+        try
         {
-            TcpListener bound;
-            try { bound = Lan.Listen(local, negotiated == null ? [port] : session!.MediaCandidates(greeting, port)); }
-            catch (SocketException)
-            {
-                if (negotiated != null) session!.AnnounceEndpoint(greeting, 0);
-                throw;
-            }
-            using var listener = bound;
-            if (negotiated != null) session!.AnnounceEndpoint(greeting, ((IPEndPoint)listener.LocalEndpoint).Port);
-            while (true)
-            {
-                socket = await listener.AcceptSocketAsync(token);
-                if (socket.RemoteEndPoint is IPEndPoint ep && ep.Address.Equals(peer)) break;
-                socket.Dispose();
-            }
+            socket = controller
+                ? await ConnectMedia(local, peer, port, greeting, negotiated, retry, token, ct)
+                : await AcceptMedia(local, peer, port, greeting, negotiated, retry, token);
         }
-        else
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
         {
-            if (negotiated != null) port = await session!.WaitEndpoint(greeting, port, token);
-            while (true)
-            {
-                socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                try
-                {
-                    socket.Bind(new IPEndPoint(local, 0));
-                    await socket.ConnectAsync(new IPEndPoint(peer, port), token);
-                    break;
-                }
-                catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionRefused)
-                {
-                    socket.Dispose();
-                    await Task.Delay(120, token);
-                }
-                catch { socket.Dispose(); throw; }
-            }
+            throw new ChannelPortError("Истекло время подключения канала. Проверьте доступность портов на обоих ПК.");
         }
 
         var stream = new SslStream(new NetworkStream(socket, ownsSocket: true), false,
@@ -181,8 +154,92 @@ internal static partial class Pairing
             await stream.WriteAsync(hello, token);
             await stream.ReadExactlyAsync(hello, token);
             if (!matches(Frame.Read(hello))) throw new InvalidDataException("Media route changed.");
+            negotiated?.ConfirmEndpoint(greeting, ((IPEndPoint)(controller ? socket.RemoteEndPoint! : socket.LocalEndPoint!)).Port);
             return stream;
         }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            stream.Dispose();
+            throw new ChannelPortError("Порт доступен. Истекло время подтверждения защищённого канала.");
+        }
         catch { stream.Dispose(); throw; }
+    }
+
+    private static async Task<Socket> AcceptMedia(IPAddress local, IPAddress peer, int preferred, Frame hello,
+        Link? session, bool retry, CancellationToken ct)
+    {
+        int[] candidates = session?.MediaCandidates(hello, preferred) ?? [preferred];
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            TcpListener bound;
+            try { bound = Lan.Listen(local, [candidates[i]]); }
+            catch (SocketException e) when (e.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
+            { continue; }
+            using var listener = bound;
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            session?.AnnounceEndpoint(hello, candidates[i], retry ? attempt : null);
+            try
+            {
+                while (true)
+                {
+                    var accepted = await listener.AcceptSocketAsync(attempt.Token);
+                    if (accepted.RemoteEndPoint is IPEndPoint ep && ep.Address.Equals(peer))
+                    {
+                        // Stop accepting declines before handing the socket to TLS.
+                        session?.DetachListener(attempt);
+                        if (!attempt.IsCancellationRequested) return accepted;
+                    }
+                    accepted.Dispose();
+                    attempt.Token.ThrowIfCancellationRequested();
+                }
+            }
+            catch (OperationCanceledException) when (retry && !ct.IsCancellationRequested)
+            {
+                // A rejected exactly this offer, or the operation ended.
+                // AnnounceEndpoint verifies the operation again before publishing.
+            }
+            finally { session?.DetachListener(attempt); }
+        }
+        session?.AnnounceEndpoint(hello, 0);
+        throw new ChannelPortError("Нет доступного порта для этого канала. Проверьте резервы на обоих ПК.");
+    }
+
+    private static async Task<Socket> ConnectMedia(IPAddress local, IPAddress peer, int preferred, Frame hello,
+        Link? session, bool retry, CancellationToken ct, CancellationToken caller)
+    {
+        HashSet<int>? seen = retry ? new() : null;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            int port;
+            try { port = session == null ? preferred : await session.WaitEndpoint(hello, preferred, ct, seen); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested && !caller.IsCancellationRequested)
+            {
+                throw new ChannelPortError("ПК B не сообщил порт канала вовремя. Повторите запрос.");
+            }
+            var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                socket.Bind(new IPEndPoint(local, 0));
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                if (retry) attempt.CancelAfter(900);
+                await socket.ConnectAsync(new IPEndPoint(peer, port), attempt.Token);
+                return socket;
+            }
+            catch (OperationCanceledException) when (retry && !ct.IsCancellationRequested)
+            {
+                socket.Dispose();
+            }
+            catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionRefused ||
+                retry && e.SocketErrorCode == SocketError.TimedOut)
+            {
+                socket.Dispose();
+                if (!retry) { await Task.Delay(120, ct); continue; }
+            }
+            catch { socket.Dispose(); throw; }
+            ct.ThrowIfCancellationRequested();
+            session!.RejectEndpoint(hello, port);
+        }
     }
 }

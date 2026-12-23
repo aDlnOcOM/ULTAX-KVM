@@ -6,6 +6,7 @@ namespace Ultax;
 // The same small set of explicitly configured reserves is shared by all channels.
 internal sealed record PortPlan(int Primary = Lan.Port, string Reserves = "24833, 24834, 24835, 24836")
 {
+    internal const int MaxReserves = 6;
     internal static bool Allowed(int port) => port is >= 1024 and <= 65535;
     internal static bool Parse(string text, out int port) =>
         int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out port) && Allowed(port);
@@ -16,7 +17,7 @@ internal sealed record PortPlan(int Primary = Lan.Port, string Reserves = "24833
         if (!Allowed(Primary) || Reserves is not { Length: <= 64 } || Reserves.Any(char.IsControl)) return false;
         if (string.IsNullOrWhiteSpace(Reserves)) return true;
         var tokens = Reserves.Split(',');
-        if (tokens.Length > 6) return false;
+        if (tokens.Length > MaxReserves) return false;
         var list = new List<int>();
         foreach (var token in tokens)
         {

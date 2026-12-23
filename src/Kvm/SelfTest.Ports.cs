@@ -30,6 +30,27 @@ internal static partial class SelfTest
             catch (ChannelPortError) { }
             Verify(!restricted.IsClosed, "unconfigured video port is rejected before opening a socket");
         }
+        using (var retry = new Link(true, new FakeInput()) { MediaPorts = new(), SupportsMediaRetry = true })
+        {
+            retry.EnableVideo(true);
+            retry.OfferVideo(1280, 720);
+            retry.Receive(retry.Video.Hello);
+            var offer = new Frame(Op.VideoEndpoint, retry.Video.Id, 0, Pairing.VideoPort);
+            var triedPorts = new HashSet<int>();
+            retry.Receive(offer);
+            var hello = retry.Video.Hello;
+            var firstPort = await retry.WaitEndpoint(hello, Pairing.VideoPort, CancellationToken.None, triedPorts);
+            retry.RejectEndpoint(hello, firstPort);
+            retry.Receive(offer);
+            try
+            {
+                await retry.WaitEndpoint(hello, Pairing.VideoPort, CancellationToken.None, triedPorts);
+                throw new InvalidDataException("Repeated offer accepted.");
+            }
+            catch (ChannelPortError) { }
+            Verify(triedPorts.Count == 1 && retry.ActiveVideoPort == 0 && !retry.IsClosed,
+                "a repeated port ends negotiation without another dial or a control disconnect");
+        }
         Verify(PortPlan.ParseDestination("192.168.1.4:25000", 24830)?.Port == 25000 &&
             PortPlan.ParseDestination("10.10.0.1", 25100)?.Port == 25100 &&
             new[] { "10.0.0.1:0", "10.0.0.1:5000:5", "8.8.8.8", "10.1", "localhost", "127.0.0.1" }
@@ -66,7 +87,8 @@ internal static partial class SelfTest
         Verify(left.Pair.SupportsMappedReturn && right.SupportsMappedReturn &&
             left.Pair.SessionId != Guid.Empty && left.Pair.SessionId == right.SessionId &&
             left.Pair.SessionId != controller && left.Pair.SessionId != receiver,
-            "protocol 13 negotiates manual return and a shared diagnostic ID unrelated to device IDs");
+            "manual return and a shared diagnostic ID unrelated to device IDs");
+        Verify(left.Pair.SupportsMediaRetry && right.SupportsMediaRetry, "protocol 14 negotiates media port retries");
         Verify(left.Pair.SupportsAdaptive && right.SupportsAdaptive, "both peers negotiate variable video and monitor speeds");
         Verify(left.Pair.SupportsFiles && right.SupportsFiles, "both peers agree on streamed file cards");
         using var reserved = Lan.Listen(ip, [0]);
@@ -76,10 +98,12 @@ internal static partial class SelfTest
         var sink = new FakeInput();
         using var a = new Link(true, new FakeInput(), mappedEdges: true, edgePairs: true, desktop: true)
             { MediaPorts = plan, ControlPort = spare, SupportsDesk = true, SupportsFiles = true, SupportsAdaptive = true,
-                SupportsMappedReturn = left.Pair.SupportsMappedReturn, SessionId = left.Pair.SessionId };
+                SupportsMappedReturn = left.Pair.SupportsMappedReturn, SessionId = left.Pair.SessionId,
+                SupportsMediaRetry = left.Pair.SupportsMediaRetry };
         using var b = new Link(false, sink, mappedEdges: true, edgePairs: true, desktop: true)
             { MediaPorts = plan, ControlPort = spare, SupportsDesk = true, SupportsFiles = true, SupportsAdaptive = true,
-                SupportsMappedReturn = right.SupportsMappedReturn, SessionId = right.SessionId };
+                SupportsMappedReturn = right.SupportsMappedReturn, SessionId = right.SessionId,
+                SupportsMediaRetry = right.SupportsMediaRetry };
         foreach (var side in new[] { a, b })
         {
             side.EnableAudio(true);
@@ -108,12 +132,18 @@ internal static partial class SelfTest
             b.AcceptVideo(b.Video);
             await Until(() => a.Video.Accepted, ct);
             int videoPort = Number(videoBusy);
-            var server = Pairing.OpenVideo(right, false, b.Video, ip, ip, ct, videoPort, session: b);
+            // The first B-side listener is outside A's approved list. A must
+            // decline it without connecting. B then offers the shared reserve.
+            int onlyOnB = TestPort();
+            var server = Pairing.OpenVideo(right, false, b.Video, ip, ip, ct, onlyOnB, session: b);
+            Verify(b.ActiveVideoPort == 0, "a bound port is not displayed as connected before TLS");
             using var videoA = await Pairing.OpenVideo(left.Pair, true, a.Video, ip, ip, ct, videoPort, session: a);
             using var videoB = await server;
             Verify(videoA.IsMutuallyAuthenticated && videoB.IsMutuallyAuthenticated &&
                 a.ActiveVideoPort == videoSpare && b.ActiveVideoPort == videoSpare,
-                "simultaneous busy audio and video ports negotiate independent TLS channels");
+                "video skips an unshared port and preserves the live audio and control channels");
+            using var releasedListener = Lan.Listen(ip, [onlyOnB]);
+            Verify(Number(releasedListener) == onlyOnB, "B releases the declined listener before confirming the next one");
             await audioB.WriteAsync(new byte[] { 33 }, ct);
             await videoA.WriteAsync(new byte[] { 48 }, ct);
             byte[] probe = new byte[2];
@@ -130,6 +160,15 @@ internal static partial class SelfTest
             a.Receive(new(Op.VideoEndpoint, previous, 0, videoSpare));
             var pending = a.WaitEndpoint(a.Video.Hello, videoPort, ct);
             Verify(!pending.IsCompleted, "a late port offer cannot activate a subsequent stream");
+            using var stale = new CancellationTokenSource();
+            b.AnnounceEndpoint(b.Video.Hello, videoSpare, stale);
+            Verify(await pending == videoSpare, "current endpoint is delivered");
+            b.Receive(new(Op.VideoEndpoint, previous, 0, videoSpare));
+            b.Receive(new(Op.VideoEndpoint, b.Video.Id, 0, audioSpare));
+            Verify(!stale.IsCancellationRequested, "stale or mismatched declines cannot close a later listener");
+            a.RejectEndpoint(a.Video.Hello, videoSpare);
+            await Until(() => stale.IsCancellationRequested, ct);
+            pending = a.WaitEndpoint(a.Video.Hello, videoPort, ct);
             b.AnnounceEndpoint(b.Video.Hello, 0);
             try { await pending; throw new InvalidDataException("Invalid port accepted."); }
             catch (ChannelPortError) { }

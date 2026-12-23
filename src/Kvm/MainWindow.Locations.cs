@@ -12,14 +12,34 @@ public partial class MainWindow
     private void RenderActivePorts()
     {
         if (portInfo == null || link == null) return;
-        var audio = link.ActiveAudioPort;
-        var video = link.ActiveVideoPort;
-        string label = link.MediaPorts == null ? "Версия второго ПК использует фиксированные порты." :
-            "Резервные порты " + (string.IsNullOrWhiteSpace(link.MediaPorts.Reserves) ? "отключены" : link.MediaPorts.Reserves);
-        if (currentRoute.Live) label += "    ·    Звук " + (audio > 0 ? audio : Pairing.AudioPort);
-        if (link.Video.Accepted) label += "    ·    Видео " + (video > 0 ? video : Pairing.VideoPort);
-        if (link.ActiveFilePort is > 0 and var filePort) label += "    ·    Файлы " + filePort;
+        var profile = Selected;
+        var plan = profile?.Plan ?? new PortPlan();
+        string last = profile?.LastPort is > 0 and var port ? port.ToString() : "нет";
+        string label = $"Основной порт {plan.Primary}    ·    Последний сохранённый {last}\n" +
+            (link.MediaPorts == null ? "Фиксированные порты звука и видео" :
+            "Резервные порты " + (string.IsNullOrWhiteSpace(plan.Reserves) ? "отключены" : plan.Reserves));
+        static string Channel(string name, int current) => current > 0
+            ? $"\n{name} · порт {current}" : $"\n{name} · согласование порта";
+        if (currentRoute.Live) label += Channel("Звук", link.MediaPorts == null ? Pairing.AudioPort : link.ActiveAudioPort);
+        if (link.Video.Accepted) label += Channel("Видео", link.MediaPorts == null ? Pairing.VideoPort : link.ActiveVideoPort);
+        if (link.TransferringFiles) label += Channel("Файлы", link.ActiveFilePort);
+        if (link.MediaPorts != null && !link.SupportsMediaRetry)
+            label += "\nВерсия второго ПК не поддерживает повторный выбор порта при отказе.";
         if (portInfo.Text != label) portInfo.Text = label;
+    }
+
+    private void SaveConnectedPort(Link session)
+    {
+        if (session != link || session.IsClosed || !session.Controller || Selected is not { } profile) return;
+        book.Items[selectedId] = profile.SaveControlPort(session.ControlPort);
+        if (!Persist())
+        {
+            book.Items[selectedId] = profile;
+            Footer.Text = "Не удалось записать профиль. Прежний порт сохранён.";
+            return;
+        }
+        Switch(View.Connection);
+        Footer.Text = $"Порт {session.ControlPort} сохранён в профиле «{profile.Label}».";
     }
 
     private static string PortFailure(SocketException error, string channel) => error.SocketErrorCode switch

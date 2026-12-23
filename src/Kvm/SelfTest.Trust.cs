@@ -15,7 +15,7 @@ internal static partial class SelfTest
         var profileB = Guid.NewGuid();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        async Task RunPair(PairTrust a, PairTrust b, bool automatic, int version = 9)
+        async Task RunPair(PairTrust a, PairTrust b, bool automatic, int version = 9, bool olderController = false)
         {
             using var server = new TcpListener(IPAddress.Loopback, 0);
             server.Start();
@@ -24,9 +24,9 @@ internal static partial class SelfTest
             using var receiver = await server.AcceptTcpClientAsync(ct);
             string? first = null, second = null;
             var left = Pairing.Authenticate(sender, true, idA,
-                value => { first = value; return Task.FromResult(true); }, ct, expected: idB, trust: a);
+                value => { first = value; return Task.FromResult(true); }, ct, olderController ? version : 14, idB, a);
             var right = Pairing.Authenticate(receiver, false, idB,
-                value => { second = value; return Task.FromResult(true); }, ct, version, idA, b);
+                value => { second = value; return Task.FromResult(true); }, ct, olderController ? 14 : version, idA, b);
             await Task.WhenAll(left, right);
             using var pairA = left.Result;
             using var pairB = right.Result;
@@ -35,7 +35,8 @@ internal static partial class SelfTest
                 pairA.SupportsDesk != (version >= 10) || pairB.SupportsDesk != (version >= 10) ||
                 pairA.SupportsFiles != (version >= 11) || pairB.SupportsFiles != (version >= 11) ||
                 pairA.SupportsAdaptive != (version >= 12) || pairB.SupportsAdaptive != (version >= 12) ||
-                pairA.SupportsMappedReturn != (version >= 13) || pairB.SupportsMappedReturn != (version >= 13))
+                pairA.SupportsMappedReturn != (version >= 13) || pairB.SupportsMappedReturn != (version >= 13) ||
+                pairA.SupportsMediaRetry != (version >= 14) || pairB.SupportsMediaRetry != (version >= 14))
                 throw new InvalidOperationException("Unexpected trust or manual confirmation state.");
         }
 
@@ -64,7 +65,12 @@ internal static partial class SelfTest
         await RunPair(resumedA, resumedB, true, 10);
         await RunPair(resumedA, resumedB, true, 11);
         await RunPair(resumedA, resumedB, true, 12);
+        await RunPair(resumedA, resumedB, true, 12, olderController: true);
         await RunPair(resumedA, resumedB, true, 13);
+        await RunPair(resumedA, resumedB, true, 13, olderController: true);
+        await RunPair(resumedA, resumedB, true, 14);
+        Verify(resumedA.Automatic && resumedB.Automatic,
+            "both role orders negotiate only shared capabilities across protocols 12, 13 and 14");
         Verify(resumedA.Result == a.Result && resumedB.Result == b.Result,
             "matching Windows-protected credentials resume a mutual TLS pair without prompting");
         Verify(resumedA.Restore(idA, idB, false) == null && resumedA.Restore(idA, Guid.NewGuid(), true) == null &&

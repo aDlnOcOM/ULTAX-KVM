@@ -246,6 +246,7 @@ internal static partial class SelfTest
     internal static async Task Run()
     {
         CheckProfiles();
+        await CheckOutbound();
         CheckDesk();
         await CheckPorts();
         await CheckTrust();

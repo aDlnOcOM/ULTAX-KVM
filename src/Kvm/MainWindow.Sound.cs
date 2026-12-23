@@ -95,7 +95,7 @@ public partial class MainWindow
                 ChannelPortError e => e.Message,
                 AuthenticationException => "Не удалось проверить звуковое соединение.",
                 SocketException se => PortFailure(se, "звук"),
-                TimeoutException or OperationCanceledException => "Звуковой канал не отвечает. Проверьте порты в профиле.",
+                TimeoutException or OperationCanceledException => "Звуковой канал открыт. Истекло время ожидания аудиоданных. Повторите передачу.",
                 DllNotFoundException or EntryPointNotFoundException => "Проверьте файл UltaxAudio.dll в папке приложения.",
                 _ => "Звуковое соединение прервано. Включите его повторно."
             };

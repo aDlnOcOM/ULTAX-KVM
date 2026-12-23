@@ -62,6 +62,12 @@ internal sealed record LocationProfile(string Label, Settings Options, string Ad
     string LastInterface = "", string? ProtectedPair = null)
 {
     internal PortPlan Plan => Ports ?? new PortPlan();
+    internal LocationProfile SaveControlPort(int port)
+    {
+        if (!PortPlan.Allowed(port) || !Plan.TryReserves(out var reserves))
+            throw new InvalidDataException("Invalid control port.");
+        return this with { Ports = new(port, string.Join(", ", reserves.Where(p => p != port))), LastPort = port };
+    }
     internal bool Valid => Label is { Length: > 0 and <= 63 } && !string.IsNullOrWhiteSpace(Label) &&
         !Label.Any(char.IsControl) && Options is { Valid: true } &&
         (Address == "" || PortPlan.Private(Address)) && (LocalAddress == "" || PortPlan.Private(LocalAddress)) &&
@@ -107,12 +113,14 @@ internal sealed class Profiles
     }
 
     internal Guid Confirm(Guid selection, Guid device, string host, IPEndPoint remote, IPEndPoint local,
-        bool controller, PortPlan ports, PairTrust? trust = null)
+        bool controller, PortPlan ports, PairTrust? trust = null, int oneTimePort = 0)
     {
         var server = controller ? remote : local;
         if (device == Guid.Empty || device == LocalId || !Lan.Private(server.Address) ||
             !Lan.Private(remote.Address) || !ValidHost(host) || !ports.TryReserves(out _) ||
-            !ports.Candidates(ports.Primary).Contains(server.Port)) throw new InvalidDataException("Invalid connection.");
+            (oneTimePort == 0 ? !ports.Candidates(ports.Primary).Contains(server.Port) :
+                !controller || oneTimePort != server.Port || !PortPlan.Allowed(oneTimePort)))
+            throw new InvalidDataException("Invalid connection.");
         if (selection != Guid.Empty && !Items.ContainsKey(selection)) throw new InvalidDataException("Unknown profile.");
         if (selection == Guid.Empty && trust == null)
         {
@@ -125,7 +133,8 @@ internal sealed class Profiles
         {
             DeviceId = device, Controller = controller, Address = remote.Address.ToString(),
             LastInterface = local.Address.ToString(),
-            Ports = ports, LastPort = server.Port, ProtectedPair = trust?.Result
+            Ports = oneTimePort == 0 ? ports : profile.Ports,
+            LastPort = oneTimePort == 0 ? server.Port : profile.LastPort, ProtectedPair = trust?.Result
         };
         if (!next.Valid) throw new InvalidDataException("Invalid profile.");
         if (selection == Guid.Empty)

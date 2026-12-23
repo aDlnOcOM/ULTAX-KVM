@@ -76,5 +76,19 @@ public partial class MainWindow
         Console.WriteLine("PASS interactive trust consent starts disabled and can be withdrawn before confirmation");
         window.connecting?.Dispose();
         window.Close();
+
+        window = new MainWindow(true);
+        window.PreviewPage(57);
+        var before = window.Selected!;
+        if (window.portInfo?.Text.Contains("Видео · согласование порта") != true ||
+            !window.portInfo.Text.Contains("24835") || window.controlEndpoint?.Port != 25991)
+            throw new InvalidOperationException("Unconfirmed port shown as active or last port lost");
+        // Preview mode rejects writes. The UI must roll back the tentative change.
+        Click("Сохранить порт 25991 в профиле");
+        if (window.Selected != before || !window.Footer.Text.Contains("Не удалось записать"))
+            throw new InvalidOperationException("Failed port save changed the profile");
+        Console.WriteLine("PASS WPF pending video port and rollback of a failed explicit port save");
+        window.link?.Dispose();
+        window.Close();
     }
 }

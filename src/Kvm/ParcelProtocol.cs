@@ -23,8 +23,8 @@ internal sealed partial class Link
     internal event Action<ParcelJob>? ParcelOffered;
     private int parcelSerial, peerParcel, inboxLimit;
     private ParcelJob? parcel;
-    private TaskCompletionSource<int>? parcelEndpoint;
-    internal int ActiveFilePort { get { lock (gate) return PortOf(parcelEndpoint); } }
+    private MediaEndpoint? parcelEndpoint;
+    internal int ActiveFilePort { get { lock (gate) return parcelEndpoint?.Confirmed ?? 0; } }
     internal bool TransferringFiles { get { lock (gate) return parcel != null; } }
 
     internal void SetInboxLimit(int limit)

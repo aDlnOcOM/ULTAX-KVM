@@ -309,7 +309,8 @@ public partial class MainWindow
                 VideoFailure e => e.Message,
                 ChannelPortError e => e.Message,
                 SocketException se => PortFailure(se, "видео"),
-                OperationCanceledException => "Видеоканал не отвечает. Проверьте порты в профиле.",
+                VideoFrameTimeout e => e.Message,
+                OperationCanceledException => "Видеоканал открыт. Истекло время ожидания формата или кадра. Повторите показ.",
                 AuthenticationException => "Не удалось подтвердить видеосоединение.",
                 DllNotFoundException or EntryPointNotFoundException => "Проверьте файл UltaxVideo.dll.",
                 _ => "Видеоканал закрыт. Запустите показ повторно."
