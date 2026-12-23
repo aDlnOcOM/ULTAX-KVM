@@ -47,6 +47,12 @@ internal static class ScreenInventory
         return found;
     }
 
+    internal static long Token(Guid device, string path)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(device.ToString("N") + path.ToUpperInvariant()));
+        return BinaryPrimitives.ReadInt64LittleEndian(hash);
+    }
+
     internal static ScreenSpec[] Read(Display[] screens, Guid device, bool measure)
     {
         if (!new EdgeMap(screens, "").Valid) return [];
@@ -54,8 +60,7 @@ internal static class ScreenInventory
         var result = new List<ScreenSpec>();
         foreach (var d in screens)
         {
-            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(device.ToString("N") + d.Path.ToUpperInvariant()));
-            long token = BinaryPrimitives.ReadInt64LittleEndian(hash);
+            long token = Token(device, d.Path);
             int number = int.TryParse(d.Name.AsSpan(d.Name.AsSpan().TrimEnd("0123456789").Length), out int n)
                 ? n : result.Count + 1;
             int rotation = ((d.Flags >> 4) & 3) * 90;

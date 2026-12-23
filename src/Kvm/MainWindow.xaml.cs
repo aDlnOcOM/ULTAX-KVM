@@ -78,7 +78,8 @@ public partial class MainWindow : Window
         LocalName.Text = preview ? "DESKTOP-A" : Environment.MachineName;
         Port.Text = Lan.Port.ToString();
         LeftMonitor.Number = 1;
-        Switch(View.Home);
+        if (preview) Switch(View.Home);
+        else OpenProfilePicker();
         if (preview) return;
         SourceInitialized += (_,_) =>
         {
@@ -505,7 +506,8 @@ public partial class MainWindow : Window
         Body.Children.Add(info);
     }
 
-    private async Task Connect(IPAddress ip, bool initiating, int explicitPort = 0, bool background = false)
+    private async Task Connect(IPAddress ip, bool initiating, int explicitPort = 0, bool background = false,
+        bool fromProfile = false)
     {
         if (connecting != null || link != null) return;
         var profile = Selected;
@@ -634,6 +636,9 @@ public partial class MainWindow : Window
                 UnexpectedDevice when background => "Доверие не подтверждено. Фоновый приём остановлен. Активируйте профиль и сверьте код.",
                 UnexpectedDevice => "По этому адресу ответил другой ПК. Проверьте профиль или выберите «Новый ПК».",
                 PairingRejected => "Соединение отклонено.",
+                TimeoutException when initiating => $"ПК {ip} не ответил. Запустите приём на втором ПК и проверьте порты профиля.",
+                SocketException { SocketErrorCode: SocketError.ConnectionRefused } when initiating =>
+                    $"ПК {ip} отклонил подключение. Откройте профиль приёма на втором ПК и проверьте порты.",
                 OperationCanceledException or TimeoutException => "Время ожидания истекло. Проверьте соединение.",
                 SocketException se => PortFailure(se, "управление"),
                 AuthenticationException or System.Security.Cryptography.CryptographicException => "Не удалось установить защищённое соединение.",
@@ -650,7 +655,9 @@ public partial class MainWindow : Window
                 if (link?.ControlOverflow == true)
                     result = "Очередь связи переполнена. Ввод на этом ПК. Подключитесь заново.";
                 if (background && !IsVisible) tray?.Notify(result);
+                var retry = link != null && explicitPort == 0 ? selectedId : fromProfile ? selection : Guid.Empty;
                 Cancel(result);
+                if (!background && retry != Guid.Empty && !exiting) ProfileIssue(retry, result);
             }
         }
     }
@@ -664,6 +671,7 @@ public partial class MainWindow : Window
         var session = link;
         link = null;
         deskDraft = null;
+        pendingDesk = null;
         legacyEditor = false;
         ClearVideo();
         ClearAudio();
@@ -793,7 +801,16 @@ public partial class MainWindow : Window
 
     internal void PreviewPage(int page)
     {
-        if (page is 58 or 59) PreviewSound(page);
+        if (page == 60) { PreviewPage(12); OpenProfilePicker(); }
+        else if (page == 61) OpenProfilePicker();
+        else if (page == 62) { PreviewPage(12); ProfileIssue(selectedId, "Второй ПК не отвечает. Проверьте адрес и порт управления."); }
+        else if (page == 63)
+        {
+            PreviewDesk(47);
+            monitorNames[1] = new string('Ш', Settings.MaxMonitorName);
+            Switch(View.Edges);
+        }
+        else if (page is 58 or 59) PreviewSound(page);
         else if (page is 56 or 57)
         {
             PreviewPage(12);
@@ -896,10 +913,10 @@ public partial class MainWindow : Window
 
     private void RenderHelp()
     {
-        Section("1. Подготовьте второй ПК", "Запустите ULTAX KVM на обоих ПК в одной локальной сети. На втором ПК откройте «Подключение». Выберите «Принимать управление».");
-        Section("2. Подключитесь с этого ПК", "Введите IP-адрес второго ПК. Сверьте все пять групп кода на двух экранах. Для входа без кода в будущем включите «Доверять этому ПК» на обеих сторонах. Подтвердите совпадение кода.");
+        Section("1. Подготовьте второй ПК", "Запустите ULTAX KVM на обоих ПК в одной локальной сети. На ПК B откройте профиль приёма. При первом запуске задайте имя профиля, выберите «Принимать управление» и нажмите «Сохранить и открыть».");
+        Section("2. Подключитесь с этого ПК", "На ПК A откройте профиль управления или создайте его с IP-адресом ПК B. Сверьте все пять групп кода на двух экранах. Для входа без кода в будущем включите «Доверять этому ПК» на обеих сторонах. Подтвердите совпадение кода.");
         Section("3. Передайте ввод", $"Нажмите «Управлять ПК» или {Shortcut}. Для возврата нажмите {ReturnLabel}. Изображение остаётся на каждом ПК.");
-        Section("4. Включите переход через край", $"На ПК A откройте «Экраны». Совместите края экранов двух ПК и нажмите «Применить карту». После подтверждения на обоих ПК стык станет зелёным. Для возврата подведите курсор к зелёному участку или нажмите {ReturnLabel}. Со старыми версиями выберите монитор на каждом ПК и сторону перехода на A.");
+        Section("4. Включите переход через край", $"На ПК A откройте «Экраны». Совместите края экранов. Программа сохранит согласованную карту. Если подходит начальная схема, нажмите «Применить карту». Для переименования экрана нажмите F2. Для возврата подведите курсор к зелёному участку или нажмите {ReturnLabel}.");
         Section("5. Настройте общий буфер", "На обоих ПК откройте «Буфер обмена». Обмен включён по умолчанию. Для крупных файлов задайте лимит приёма. Перетащите файл к стыку и отпустите в области передачи. Перетащите готовую карточку в нужное окно. Вернуть скрытую карточку можно из трея.");
         Section("6. Объедините звук", "Откройте «Звук» на обоих ПК. На ПК с наушниками выберите их и нажмите «Слушать второй ПК». На другом ПК выберите выход приложения и нажмите «Передавать звук». По умолчанию передаётся звук текущего выхода Windows. Микрофон не используется.");
         Section("7. Покажите экран", $"Откройте «Трансляция» на обоих ПК. На ПК A выберите источник и нажмите «Начать показ». На ПК B местной мышью выберите «В окне» или «На весь экран». На новых версиях {Shortcut} переключает управление независимо от показа. Для завершения нажмите «Остановить показ». При перегрузке программа снизит качество.");

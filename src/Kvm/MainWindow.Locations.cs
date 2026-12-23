@@ -58,12 +58,12 @@ public partial class MainWindow
         if (background && (profile.Controller || profile.ProtectedPair == null || connecting != null)) return;
         if (!background) Reopen();
         var available = Lan.Addresses();
-        int index = profile.InterfaceIndex(available);
-        if (available.Length == 0 || profile.LocalAddress.Length != 0 && index < 0 ||
-            profile.Controller && (!IPAddress.TryParse(profile.Address, out var target) || available.Contains(target)))
+        var target = ProfileTarget.Resolve(profile, available);
+        if (target.Address == null)
         {
             Reopen();
-            Footer.Text = "Проверьте адрес второго ПК и сетевой интерфейс профиля «" + profile.Label + "».";
+            if (connecting == null) addresses = available;
+            ProfileIssue(id, target.Error);
             return;
         }
         if (connecting != null)
@@ -78,8 +78,7 @@ public partial class MainWindow
         }
         addresses = available;
         SelectProfile(id);
-        _ = Connect(profile.Controller ? IPAddress.Parse(profile.Address) : addresses[selectedIp], profile.Controller,
-            background: background);
+        _ = Connect(target.Address, profile.Controller, background: background, fromProfile: true);
     }
 
     private void RenderProfiles()
@@ -140,13 +139,15 @@ public partial class MainWindow
         Section("Как пользоваться профилями", "Сохраните профиль и настройте экраны, управление, звук, видео и буфер. «Активировать» начинает подключение или приём. Для доверенного ПК доступен фоновый приём одного соединения.");
     }
 
-    private void EditLocation(Guid id, LocationProfile item)
+    private void EditLocation(Guid id, LocationProfile item, bool startup = false)
     {
         if (connecting != null || link != null) return;
         Body.Children.Clear();
         Page.ScrollToTop();
+        if (startup) PageTitle.Text = id == Guid.Empty ? "Создайте профиль" : "Измените профиль";
         var panel = Section(id == Guid.Empty ? "Новый профиль" : "Редактирование профиля",
-            "Настройки сохраняются отдельно. Для подключения нажмите «Активировать» в списке профилей.");
+            startup ? "Выберите роль этого ПК. Для управления укажите IP второго ПК. Для приёма оставьте поле IP пустым." :
+                "Настройки сохраняются отдельно. Для подключения нажмите «Активировать» в списке профилей.");
         TextBox Input(Panel parent, string title, string value, int width, int max)
         {
             var row = Row(parent);
@@ -198,8 +199,8 @@ public partial class MainWindow
             "Укажите до шести резервных портов через запятую. Используйте одинаковый список на обоих ПК. Пустое поле отключает резерв. Первые порты для звука, видео и файлов — 24831, 24832 и 24837.");
         var primary = Input(network, "Управление", item.Plan.Primary.ToString(), 105, 5);
         var reserve = Input(network, "Резервные порты", item.Plan.Reserves, 355, 64);
-        var save = Row(network);
-        AddButton(save, "Сохранить и выбрать", () =>
+        var save = Row(startup ? panel : network);
+        void Save(bool open)
         {
             if (connecting != null || link != null) return;
             var label = name.Text.Trim();
@@ -221,12 +222,21 @@ public partial class MainWindow
             if (!updated.Valid) { Footer.Text = "Проверьте настройки профиля."; return; }
             var key = id == Guid.Empty ? book.Add(updated) : id;
             book.Items[key] = updated;
+            book.LastId = key;
             SelectProfile(key);
-            Switch(View.Profiles);
-            Footer.Text = Persist() ? "Выбран профиль «" + updated.Label + "»." : "Изменения действуют только до выхода.";
-        }, true);
-        AddButton(save, "Отмена", () => Switch(View.Profiles));
+            bool stored = Persist();
+            if (startup) OpenProfilePicker();
+            else Switch(View.Profiles);
+            Footer.Text = stored ? "Выбран профиль «" + updated.Label + "»." : "Изменения действуют только до выхода.";
+            if (open && stored) ActivateProfile(key);
+        }
+        if (startup) AddButton(save, "Сохранить и открыть", () => Save(true), true);
+        AddButton(save, "Сохранить и выбрать", () => Save(false), !startup);
+        if (startup && book.Items.Count == 0)
+            AddButton(save, "Подключиться вручную", () => Switch(View.Connection));
+        else AddButton(save, "Отмена", () => { if (startup) OpenProfilePicker(); else Switch(View.Profiles); });
         name.Focus();
+        if (startup) System.Windows.Input.FocusManager.SetFocusedElement(this, name);
         name.SelectAll();
     }
 }

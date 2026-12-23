@@ -13,6 +13,9 @@ public partial class MainWindow
     private Profiles book = new();
     private Guid selectedId;
     private bool paused, unreadable;
+    private bool minimizeToTray;
+    private Dictionary<long, string> monitorNames = [];
+    private long? videoSource;
     private Share clipboardMode = Share.Both;
     private int inboxMiB = FileInbox.DefaultLimit;
     private bool matchPointer = true;
@@ -29,7 +32,9 @@ public partial class MainWindow
         Guard: guardSize, From: zoneFrom, To: zoneTo, Exclusions: exclusions, Volume: volume, Resolution: resolution,
         VideoMbps: videoMbps, EdgeDisplay: edgePath, SecondDisplay: secondPath,
         Clipboard: clipboardMode, MatchPointer: matchPointer, Bindings: bindings, OutputId: pinnedOutput, Desk: savedDesk,
-        InboxMiB: inboxMiB, PointerSpeeds: monitorSpeeds.Count == 0 ? null : new(monitorSpeeds));
+        InboxMiB: inboxMiB, PointerSpeeds: monitorSpeeds.Count == 0 ? null : new(monitorSpeeds),
+        MonitorNames: monitorNames.Count == 0 ? null : new(monitorNames), VideoSource: videoSource,
+        MinimizeToTray: minimizeToTray);
 
     private void LoadProfiles()
     {
@@ -63,6 +68,12 @@ public partial class MainWindow
         if (item is { LocalAddress.Length: > 0 } && index < 0)
             status = "Сетевой адрес профиля недоступен. Проверьте выбранный интерфейс.";
         var opt = item?.Options ?? book.Defaults;
+        minimizeToTray = opt.MinimizeToTray;
+        monitorNames = opt.MonitorNames == null ? [] : new(opt.MonitorNames);
+        videoSource = opt.VideoSource;
+        chosenScreen = null;
+        videoNotice = "";
+        deskSelection = 0;
         pinnedOutput = opt.OutputId;
         device = SoundDevice.Resolve(devices, pinnedOutput);
         deviceNotice = "";
@@ -74,6 +85,7 @@ public partial class MainWindow
         secondPath = opt.SecondDisplay;
         savedDesk = opt.Desk;
         deskDraft = null;
+        pendingDesk = null;
         legacyEditor = false;
         ReloadEdgeMap();
         edgeDelay = opt.Delay;

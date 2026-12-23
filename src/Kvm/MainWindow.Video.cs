@@ -37,7 +37,11 @@ public partial class MainWindow
 
     private void VideoClick(object sender, RoutedEventArgs e)
     {
-        if (link?.Video.Busy != true && !DisplayPending) LoadScreens();
+        if (link?.Video.Busy != true && !DisplayPending)
+        {
+            LoadScreens();
+            RestoreVideoSource();
+        }
         Switch(View.Video);
     }
 
@@ -711,7 +715,8 @@ public partial class MainWindow
     {
         bool selected = chosenScreen == display;
         var stack = new StackPanel();
-        var title = Text(display.Label, "Title");
+        var title = Text(DisplayCaption(display), "Title");
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
         title.FontSize = 14;
         stack.Children.Add(title);
         var detail = Text(!display.Available ? "Захват недоступен" :
@@ -720,7 +725,7 @@ public partial class MainWindow
         stack.Children.Add(detail);
         var button = new Button { Content = stack, Width = 191, MinHeight = 80, Padding = new(12,8,12,8),
             HorizontalContentAlignment = HorizontalAlignment.Left, Margin = new(0,0,10,5),
-            ToolTip = display.Title.Length > 0 ? display.Title : display.Name, IsEnabled = display.Available };
+            ToolTip = DisplayCaption(display) + (display.Title.Length > 0 ? " · " + display.Title : ""), IsEnabled = display.Available };
         if (selected)
         {
             button.BorderBrush = title.Foreground = Paint.B("#F2C681");
@@ -730,8 +735,10 @@ public partial class MainWindow
         button.Click += (_,_) =>
         {
             chosenScreen = display;
+            videoSource = VideoToken(display);
             videoNotice = display.Test ? "Цветовые полосы и движущаяся метка. Захват экрана отключён." : "";
             Switch(View.Video);
+            SaveOptions();
         };
         parent.Children.Add(button);
     }

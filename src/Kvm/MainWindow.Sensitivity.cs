@@ -43,12 +43,14 @@ public partial class MainWindow
         var defaults = new List<Action>();
         void AddSpeed(ScreenSpec? screen, bool remote)
         {
-            string name = screen == null ? "ПК B · общая" : (remote ? "B" : "A") + screen.Number;
+            string name = screen == null ? "ПК B · общая" : MonitorCaption((remote ? "B" : "A") + screen.Number, screen.Token);
             int Inherited() => remote ? DefaultSpeed : 100;
             int Current() => screen == null ? DefaultSpeed : monitorSpeeds.GetValueOrDefault(screen.Token, Inherited());
             var row = Row(panel);
             var caption = new StackPanel { Width = 150, VerticalAlignment = VerticalAlignment.Center };
             var title = Text(name, "Title");
+            title.TextTrimming = TextTrimming.CharacterEllipsis;
+            title.ToolTip = name;
             title.FontSize = 15;
             caption.Children.Add(title);
             var note = Text(screen == null ? "По умолчанию" : $"{screen.Width} × {screen.Height}");

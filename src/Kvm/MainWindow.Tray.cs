@@ -19,7 +19,7 @@ public partial class MainWindow
         StateChanged += (_, _) =>
         {
             if (WindowState != WindowState.Minimized) restoredState = WindowState;
-            else if (book.MinimizeToTray && IsVisible && !quitting) HideInTray();
+            else if (minimizeToTray && IsVisible && !quitting) HideInTray();
         };
     }
 
@@ -157,12 +157,12 @@ public partial class MainWindow
     {
         var panel = Section("Работа в фоне", "Крестик и Alt + F4 скрывают окно. Подключение, звук и буфер обмена продолжают работать. Для выхода используйте меню значка в трее.");
         var row = Row(panel);
-        AddButton(row, book.MinimizeToTray ? "Сворачивать в трей  ·  Вкл" : "Сворачивать в трей  ·  Выкл", () =>
+        AddButton(row, minimizeToTray ? "Сворачивать в трей  ·  Вкл" : "Сворачивать в трей  ·  Выкл", () =>
         {
-            book.MinimizeToTray = !book.MinimizeToTray;
+            minimizeToTray = !minimizeToTray;
             Switch(View.Options);
-            if (!Persist()) Footer.Text = "Настройка действует только до выхода.";
-        }, book.MinimizeToTray);
+            SaveOptions();
+        }, minimizeToTray);
         AddButton(row, "Выйти из ULTAX KVM", Quit);
     }
 }

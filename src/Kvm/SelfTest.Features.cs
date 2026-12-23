@@ -52,7 +52,9 @@ internal static partial class SelfTest
             var config = Profiles.Load(path);
             var firstId = config.Items.Single(p => p.Value.DeviceId == first).Key;
             var nextId = config.LastId;
-            Verify(config.FormatVersion == 2 && firstId != first && nextId != next &&
+            specific = specific with { MinimizeToTray = true };
+            old = old with { MinimizeToTray = true };
+            Verify(config.FormatVersion == 3 && firstId != first && nextId != next &&
                 config.Items[firstId].Options == specific && config.Items[nextId].DeviceId == next &&
                 !config.Items[nextId].Controller && config.Items[nextId].LocalAddress == local.ToString(),
                 "upgrade device settings and receiver role to independent profile IDs");
@@ -60,7 +62,7 @@ internal static partial class SelfTest
             config.Save(path);
             var read = Profiles.Load(path);
             Verify(File.ReadAllText(path + ".v1.bak") == previous, "backup preserves the original settings byte for byte");
-            Verify(read.MinimizeToTray && !new Profiles().MinimizeToTray, "minimize to tray is optional and persists");
+            Verify(read.Defaults.MinimizeToTray && !new Profiles().Defaults.MinimizeToTray, "minimize to tray is optional and persists");
             Verify(read.LocalId == localId && read.Items[firstId] == config.Items[firstId] &&
                 read.Items[nextId] == config.Items[nextId], "profile persistence");
             int backupPort = 24835;

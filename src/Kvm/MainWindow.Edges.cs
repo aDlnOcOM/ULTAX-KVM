@@ -62,7 +62,7 @@ public partial class MainWindow
         {
             if (link != session) return;
             RefreshEdgeTimer();
-            if (current == View.Edges && controller && !session.SupportsDesk) updateMapStatus?.Invoke();
+            if (current == View.Edges && controller && updateMapStatus != null) updateMapStatus();
             else if (current is View.Edges or View.Home or View.Options) Switch(current);
         });
         session.ReturnOffered += (id, offset, side, routeId) => Dispatcher.InvokeAsync(() =>
@@ -100,7 +100,7 @@ public partial class MainWindow
         pendingReturn = null;
         if (link is { SupportsDesk: true } desk)
         {
-            if (!DisplayBlocksInput && controller) desk.ConfigureDesk(savedDesk, DeskRule, !paused);
+            if (!DisplayBlocksInput && controller) SyncDesk(desk);
             var state = desk.Edges;
             if (state.Routes.Mapped is { } tracks) foreach (var track in tracks) track.Gate.Reset();
             watchEdge.IsEnabled = !desk.VideoBlocksInput && !DisplayBlocksInput && state.Ready &&

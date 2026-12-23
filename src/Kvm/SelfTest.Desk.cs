@@ -252,7 +252,7 @@ public partial class MainWindow
         }
         var board = Board();
         Click("Следующий экран");
-        Inputs<TextBox>().Single().Text = "23,8";
+        Inputs<TextBox>().Single(box => box.Tag as string != "Имя экрана").Text = "23,8";
         Click("Задать");
         if (board.FocusPanel.Diagonal != 238 || board.Selected != 1 || window.savedDesk != null)
             throw new InvalidOperationException("Uncommitted map edit");
@@ -266,6 +266,39 @@ public partial class MainWindow
         session.Receive(new(Op.DeskAck, session.Desk.Revision, (int)EdgeStatus.Ready));
         window.Switch(View.Edges);
         if (!Board().Active) throw new InvalidOperationException("Confirmed layout missing");
+        var editor = Board();
+        var name = Inputs<TextBox>().Single(box => box.Tag as string == "Имя экрана");
+        var token = editor.FocusPanel.Screen.Token;
+        name.Text = "  Экран в студии  ";
+        Click("Сохранить имя");
+        if (window.book.Defaults.MonitorNames?[token] != "Экран в студии" || !editor.Active)
+            throw new InvalidOperationException("Name changed the route");
+        Click("Сбросить имя");
+        if (window.book.Defaults.MonitorNames != null) throw new InvalidOperationException("Monitor reset");
+        var before = window.savedDesk!;
+        editor.Edit(before.Move(1, 0, 0, 0));
+        editor.FinishPlacement();
+        if (window.pendingDesk != null || !session.Edges.Ready) throw new InvalidOperationException("Invalid auto apply");
+        editor.Undo();
+        var target = before.Panels[0];
+        editor.Edit(before.Move(0, target.X, target.Y + 20, 0));
+        editor.FinishPlacement();
+        if (window.pendingDesk == null || session.Edges.Ready || window.book.Defaults.Desk != before)
+            throw new InvalidOperationException("Auto apply did not wait for acknowledgement");
+        session.Receive(new(Op.DeskAck, session.Desk.Revision, (int)EdgeStatus.Ready));
+        window.RefreshEdgeTimer();
+        if (window.pendingDesk != null || !session.Edges.Ready || window.book.Defaults.Desk != editor.Model)
+            throw new InvalidOperationException("Confirmed map was not persisted");
+        window.updateMapStatus!();
+        if (Board() != editor || !editor.Active || !editor.CanUndo)
+            throw new InvalidOperationException("Map acknowledgement replaced the editor");
+        Click("Отменить");
+        if (window.pendingDesk == null || session.Edges.Ready) throw new InvalidOperationException("Undo not applied");
+        session.Receive(new(Op.DeskAck, session.Desk.Revision, (int)EdgeStatus.Ready));
+        window.RefreshEdgeTimer();
+        window.updateMapStatus!();
+        if (!editor.Active || window.book.Defaults.Desk != before) throw new InvalidOperationException("Undo lost");
+        Console.WriteLine("PASS monitor rename, automatic map commit and undo after peer confirmation");
         Click("Приостановить переходы");
         if (session.Edges.Ready || Board().Active) throw new InvalidOperationException("Paused map");
         session.Dispose();

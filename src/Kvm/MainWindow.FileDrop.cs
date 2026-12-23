@@ -14,7 +14,10 @@ public partial class MainWindow
         title.TextAlignment = TextAlignment.Center;
         title.Foreground = Paint.B("#72DCB6");
         body.Children.Add(title);
-        var where = Text($"На ПК {(to.Remote ? "B" : "A")}  ·  экран {to.Screen.Number}");
+        var where = Text($"На ПК {(to.Remote ? "B" : "A")}  ·  {PanelCaption(to)}");
+        where.MaxWidth = 230;
+        where.TextWrapping = TextWrapping.NoWrap;
+        where.TextTrimming = TextTrimming.CharacterEllipsis;
         where.TextAlignment = TextAlignment.Center;
         body.Children.Add(where);
         return new Border { IsHitTestVisible = false, Background = Paint.B("#162B29"), BorderBrush = Paint.B("#72DCB6"),

@@ -34,7 +34,9 @@ public partial class MainWindow
         foreach (var screen in currentScreens)
         {
             var block = new StackPanel();
-            var name = Text(screen.Name.Replace(@"\\.\", ""), "Heading");
+            var name = Text(MonitorCaption(screen.Name.Replace(@"\\.\", ""), VideoToken(screen)), "Heading");
+            name.MaxWidth = 440;
+            name.TextWrapping = TextWrapping.Wrap;
             name.Foreground = Paint.B("#F2C681");
             block.Children.Add(name);
             block.Children.Add(Text($"ULTAX KVM    ·    {screen.Width} × {screen.Height}"));
@@ -169,7 +171,7 @@ public partial class MainWindow
                 if (!chosen || !paired) ChooseMonitor(screen.Path);
             }, chosen);
             option.IsEnabled = !locked && edgeMap.Valid;
-            option.ToolTip = $"{screen.Label}    ·    {screen.Width} × {screen.Height}    ·    X {screen.X}  Y {screen.Y}";
+            option.ToolTip = $"{DisplayCaption(screen)}    ·    {screen.Width} × {screen.Height}    ·    X {screen.X}  Y {screen.Y}";
             AutomationProperties.SetName(option, $"{option.ToolTip}" + (chosen ? ", выбрано" : ""));
         }
         if (edgeMap.Screens.Count > 1 && edgeMap.Valid)

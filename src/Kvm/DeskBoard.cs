@@ -11,6 +11,7 @@ internal sealed class DeskBoard : FrameworkElement
     private readonly bool editable;
     private readonly Crossing rule;
     private readonly FontFamily font;
+    private readonly Func<DeskPanel, string> caption;
     private DeskLayout? origin, undo;
     private Point pressed;
     private double zoom = 1, left, top;
@@ -19,13 +20,17 @@ internal sealed class DeskBoard : FrameworkElement
     internal DeskPanel FocusPanel => Model.Panels[Selected];
     internal bool CanUndo => undo != null;
     internal bool Active { get; set; }
+    internal bool Applied { get; set; }
     internal event Action? Changed;
+    internal event Action? Placed;
 
-    internal DeskBoard(DeskLayout model, Crossing rule, bool editable, FontFamily font, int selected = 0)
+    internal DeskBoard(DeskLayout model, Crossing rule, bool editable, FontFamily font, int selected = 0,
+        Func<DeskPanel, string>? caption = null)
     {
         Model = model;
         this.rule = rule;
         this.font = font;
+        this.caption = caption ?? (p => p.Label);
         this.editable = editable;
         Selected = selected;
         Height = 226;
@@ -35,10 +40,12 @@ internal sealed class DeskBoard : FrameworkElement
         Updated();
     }
 
+    internal void RefreshLabels() => Updated();
+
     private void Updated()
     {
         var s = FocusPanel.Screen;
-        AutomationProperties.SetName(this, $"Карта экранов. Выбран {FocusPanel.Label}, {s.Width} на {s.Height}. " +
+        AutomationProperties.SetName(this, $"Карта экранов. Выбран {caption(FocusPanel)}, {s.Width} на {s.Height}. " +
             (editable ? "Пробел выбирает экран. Стрелки перемещают его." : "Пробел выбирает экран."));
         Changed?.Invoke();
         InvalidateVisual();
@@ -62,9 +69,11 @@ internal sealed class DeskBoard : FrameworkElement
     internal void Undo()
     {
         if (undo == null) return;
+        bool revert = Applied;
         Model = undo;
         undo = null;
         Updated();
+        if (revert) FinishPlacement();
     }
 
     private Rect Box(DeskRect r) => new(left + r.X * zoom, top + r.Y * zoom, r.W * zoom, r.H * zoom);
@@ -100,16 +109,32 @@ internal sealed class DeskBoard : FrameworkElement
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         if (origin == null) return;
-        if (!Model.Panels.SequenceEqual(origin.Panels)) undo = origin;
+        bool moved = !Model.Panels.SequenceEqual(origin.Panels);
+        if (moved) undo = origin;
         origin = null;
         ReleaseMouseCapture();
         Updated();
+        if (moved) FinishPlacement();
         e.Handled = true;
     }
 
     protected override void OnLostMouseCapture(MouseEventArgs e)
     {
         if (origin != null) { Model = origin; origin = null; Updated(); }
+    }
+
+    internal void FinishPlacement()
+    {
+        if (origin == null) Placed?.Invoke();
+    }
+
+    private bool movedWithKeys;
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        if (!movedWithKeys || e.Key is not (Key.Left or Key.Right or Key.Up or Key.Down)) return;
+        movedWithKeys = false;
+        FinishPlacement();
+        e.Handled = true;
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -127,13 +152,18 @@ internal sealed class DeskBoard : FrameworkElement
             int x = e.Key == Key.Left ? -step : e.Key == Key.Right ? step : 0;
             int y = e.Key == Key.Up ? -step : e.Key == Key.Down ? step : 0;
             Edit(Model.Move(Selected, FocusPanel.X + x, FocusPanel.Y + y, fine ? 0 : (int)(4 / zoom)));
+            movedWithKeys = true;
         }
         else return;
         e.Handled = true;
     }
 
     protected override void OnGotKeyboardFocus(KeyboardFocusChangedEventArgs e) => InvalidateVisual();
-    protected override void OnLostKeyboardFocus(KeyboardFocusChangedEventArgs e) => InvalidateVisual();
+    protected override void OnLostKeyboardFocus(KeyboardFocusChangedEventArgs e)
+    {
+        movedWithKeys = false;
+        InvalidateVisual();
+    }
 
     protected override void OnRender(DrawingContext dc)
     {
@@ -174,7 +204,19 @@ internal sealed class DeskBoard : FrameworkElement
                     dc.DrawText(label, new(box.X + (box.Width - label.Width) / 2, box.Y + (box.Height - label.Height) / 2 + offset));
             }
             bool detail = box.Width >= 88 && box.Height >= 74;
-            Caption(p.Label, detail ? 23 : box.Width > 44 ? 17 : 12, detail ? -11 : 0, accent, true);
+            string name = caption(p);
+            if (name != p.Label && detail)
+            {
+                var face = new Typeface(font, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+                var label = new FormattedText(name, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+                    face, box.Width >= 146 ? 16 : 13, Paint.B(accent), dpi)
+                {
+                    MaxTextWidth = box.Width - 12, MaxLineCount = 1, TextAlignment = TextAlignment.Center,
+                    Trimming = TextTrimming.CharacterEllipsis
+                };
+                dc.DrawText(label, new(box.X + 6, box.Y + (box.Height - label.Height) / 2 - 11));
+            }
+            else Caption(p.Label, detail ? 23 : box.Width > 44 ? 17 : 12, detail ? -11 : 0, accent, true);
             if (detail) Caption($"{s.Width} × {s.Height}", box.Width >= 112 ? 13 : 12, 14, "#E3E8F0", false);
             if (selected && box.Width > 44 && box.Height > 30)
                 dc.DrawRoundedRectangle(Paint.B(accent), null, new(box.X + (box.Width - 22) / 2, box.Bottom - 8, 22, 3), 1, 1);

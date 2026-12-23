@@ -7,8 +7,22 @@ namespace Ultax;
 public partial class MainWindow
 {
     private DeskLayout? deskDraft;
+    private (DeskLayout Map, DeskState Source)? pendingDesk;
     private int deskSelection;
     private bool legacyEditor;
+
+    private void SyncDesk(Link session)
+    {
+        var state = session.Desk;
+        if (pendingDesk is { } candidate && (paused || candidate.Source.A != state.A || candidate.Source.B != state.B))
+            pendingDesk = null;
+        session.ConfigureDesk(pendingDesk?.Map ?? savedDesk, DeskRule, !paused);
+        if (pendingDesk is not { } pending || !session.Edges.Ready ||
+            session.Desk.Plan?.Map?.Panels.SequenceEqual(pending.Map.Panels) != true) return;
+        pendingDesk = null;
+        savedDesk = pending.Map;
+        SaveOptions();
+    }
 
     private void OfflineControls(Panel panel)
     {
@@ -46,8 +60,10 @@ public partial class MainWindow
             : !owner
             ? "ПК B  ·  Этот компьютер. Карту настраивают на ПК A. Зелёная линия показывает участок возврата."
             : !edit ? "Завершите управление или трансляцию, чтобы изменить расположение."
-            : "Перетащите экраны за центр и совместите края. Пробел выбирает экран, стрелки двигают его. Рабочий стол Windows сохранит своё расположение.");
-        var board = new DeskBoard(initial, rule, edit, FontFamily, draft == null ? 0 : deskSelection);
+            : changed ? "Состав экранов изменился. Проверьте расположение и нажмите «Применить карту»."
+            : paused ? "Переходы приостановлены. Для сохранения изменений нажмите «Применить карту»."
+            : "Совместите края экранов. После перемещения карта сохранится автоматически. Пробел выбирает экран, стрелки двигают его. F2 меняет имя.");
+        var board = new DeskBoard(initial, rule, edit, FontFamily, draft == null ? 0 : deskSelection, PanelCaption);
         panel.Children.Add(board);
         var statusText = Text("");
         panel.Children.Add(statusText);
@@ -59,6 +75,7 @@ public partial class MainWindow
             {
                 if (session != link || session != null && (session.Active || session.Desk.A != a || session.Desk.B != b) ||
                     board.Model.Analyze(DeskRule).Error.Length != 0) return;
+                pendingDesk = null;
                 savedDesk = board.Model;
                 paused = false;
                 RefreshEdgeTimer();
@@ -96,21 +113,25 @@ public partial class MainWindow
                 board.Edit(board.Model.Measure(board.Selected, (int)(d * 10)));
             });
         }
+        var syncName = session?.Active == true ? null : RenderMonitorName(panel, board);
         int lastIndex = -1, lastDiagonal = -1;
         void Update()
         {
             var model = board.Model;
+            syncName?.Invoke();
             if (owner)
             {
                 deskDraft = model;
                 deskSelection = board.Selected;
             }
             var (joins, error) = model.Analyze(rule);
-            bool same = applied != null && model.Panels.SequenceEqual(applied.Panels);
+            var activeMap = session == null ? savedDesk : session.Desk.Plan?.Map;
+            bool same = activeMap != null && model.Panels.SequenceEqual(activeMap.Panels);
+            board.Applied = same;
             board.Active = same && session?.Edges.Ready == true;
             string message = error.Length > 0 ? error :
                 board.Active ? $"Активные стыки  ·  {joins.Length}    /    " +
-                    string.Join("    ", joins.Select(j => $"{model.Panels[j.A].Label} ↔ {model.Panels[j.B].Label}")) :
+                    string.Join("    ", joins.Select(j => $"{PanelCaption(model.Panels[j.A])} ↔ {PanelCaption(model.Panels[j.B])}")) :
                 session == null ? same ? "Сохранено в профиле." : "Есть несохранённые изменения." :
                 changed ? "Состав экранов изменился. Проверьте и примените новую карту." :
                 !owner ? applied == null ? "ПК A ещё не применил карту." : "Переходы остановлены на ПК A." :
@@ -125,7 +146,7 @@ public partial class MainWindow
             string size = p.Diagonal > 0 ? $"{p.Diagonal / 10.0:0.#}″ вручную" :
                 s.Measured ? $"{s.MmWidth} × {s.MmHeight} мм" : "Размер неизвестен";
             string scale = s.Scale == 0 ? "Масштаб неизвестен" : s.Scale + " %";
-            info.Text = $"{p.Label}    ·    ПК {(p.Remote ? "B" : "A")}    /    {s.Width} × {s.Height}    /    {scale}    /    {s.Rotation}°    /    {size}";
+            info.Text = $"{PanelCaption(p)}    ·    ПК {(p.Remote ? "B" : "A")}    /    {s.Width} × {s.Height}    /    {scale}    /    {s.Rotation}°    /    {size}";
             if (inches != null && (board.Selected != lastIndex || p.Diagonal != lastDiagonal))
             {
                 inches.Text = p.Diagonal == 0 ? "" : (p.Diagonal / 10.0).ToString("0.#");
@@ -136,14 +157,49 @@ public partial class MainWindow
             if (undo != null) undo.IsEnabled = board.CanUndo;
         }
         board.Changed += Update;
+        var profile = selectedId;
+        board.Placed += () =>
+        {
+            if (!edit || changed || paused || profile != selectedId || session != link || DisplayBlocksInput ||
+                session != null && (session.Active || session.VideoBlocksInput || session.Desk.A != a || session.Desk.B != b) ||
+                board.Model.Analyze(DeskRule).Error.Length != 0) return;
+            if (session == null)
+            {
+                savedDesk = board.Model;
+                SaveOptions();
+            }
+            else
+            {
+                pendingDesk = (board.Model, state);
+                RefreshEdgeTimer();
+            }
+            Update();
+        };
         Update();
         if (!edit) return;
         if (session == null) OfflineControls(panel);
-        else if (applied != null) AddPauseButton(panel);
+        else
+        {
+            if (applied != null) AddPauseButton(panel);
+            // Acknowledgement must not replace the focused editor or discard its undo state.
+            updateMapStatus = () =>
+            {
+                var next = session.Desk;
+                if (session != link || next.A != a || next.B != b || session.Active || session.VideoBlocksInput ||
+                    DisplayBlocksInput || DeskRule != rule || applied == null && next.Plan?.Map != null)
+                {
+                    Switch(View.Edges);
+                    return;
+                }
+                Update();
+                board.InvalidateVisual();
+            };
+        }
         var help = Section("Точная настройка", "Задайте диагональ каждого экрана с неизвестным размером. " +
             "Очистите поле и нажмите «Задать», чтобы вернуть автоопределение. " +
             "Alt отключает привязку при перетаскивании. Ctrl со стрелкой перемещает на один шаг, Shift ускоряет движение.");
-        if (applied != null) AddButton(Row(help), "Вернуть сохранённую карту", () => board.Edit(applied));
+        if (applied != null) AddButton(Row(help), "Вернуть сохранённую карту", () =>
+            board.Edit(session?.Desk.Plan?.Map ?? savedDesk ?? applied));
         RenderTiming();
         RenderEdgeRules();
     }
@@ -156,6 +212,7 @@ public partial class MainWindow
         link = new Link(controller, new SelfTest.FakeInput(), mappedEdges: true, edgePairs: true, desktop: true)
             { SupportsDesk = true, SupportsAdaptive = true };
         if (page == 55) monitorSpeeds = new() { [1] = 85, [3] = 145 };
+        if (page is 47 or 55) monitorNames = new() { [1] = "Основной", [3] = "Рабочий" };
         ScreenSpec[] a = [new(1, 1, 0, 0, 3840, 2160, 0, 150), new(2, 2, 3840, 0, 1080, 1920, 90, 125)];
         ScreenSpec[] b = [new(3, 1, 0, 0, 1920, 1080, 0, 100)];
         Display[] ToDisplays(ScreenSpec[] list) => list.Select((s,i) =>

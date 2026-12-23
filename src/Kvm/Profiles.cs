@@ -8,14 +8,20 @@ internal sealed record Settings(int Key = 8, int Speed = 100, Edge Side = Edge.O
     int Guard = 32, int From = 0, int To = 100, int Modifiers = 3, string Exclusions = "", int Volume = 70,
     int Resolution = 0, int VideoMbps = -1, int ModeKey = 0, string EdgeDisplay = "", string SecondDisplay = "",
     Share Clipboard = Share.Both, bool MatchPointer = true, KeyBindings? Bindings = null, string? OutputId = null,
-    DeskLayout? Desk = null, int InboxMiB = FileInbox.DefaultLimit, Dictionary<long, int>? PointerSpeeds = null)
+    DeskLayout? Desk = null, int InboxMiB = FileInbox.DefaultLimit, Dictionary<long, int>? PointerSpeeds = null,
+    Dictionary<long, string>? MonitorNames = null, long? VideoSource = null, bool MinimizeToTray = false)
 {
+    internal const int MaxMonitorName = 48;
+    internal static bool ValidMonitorName(string? name) => name is { Length: > 0 and <= MaxMonitorName } &&
+        name.Trim() == name && !name.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029' or >= '\u202a' and <= '\u202e');
+
     internal static int ResolveModeKey(int key, int mode) => mode != 0 ? mode : key == 9 ? 10 : 9;
 
     internal KeyBindings Shortcuts => Bindings ?? KeyBindings.Legacy(Modifiers, Key, ModeKey);
 
     internal bool Valid => Key is >= 6 and <= 10 && Speed is >= 25 and <= 200 && Enum.IsDefined(Side) &&
         (PointerSpeeds == null || PointerSpeeds.All(p => p.Key != 0 && p.Value is >= 25 and <= 200)) &&
+        (MonitorNames == null || MonitorNames.All(p => p.Key != 0 && ValidMonitorName(p.Value))) &&
         Crossing.ValidDelay(Delay) && Enum.IsDefined(Clipboard) && Crossing.ValidZone(Guard, From, To) && Modifiers is 3 or 5 or 6 &&
         (OutputId == null || OutputId.Length is > 0 and <= 1024 && !OutputId.Any(char.IsControl)) &&
         Desk?.Valid != false && FileInbox.ValidLimit(InboxMiB) && Shortcuts.Valid && ValidExclusions(Exclusions) &&
@@ -85,10 +91,9 @@ internal sealed class UnexpectedDevice : Exception;
 internal sealed class Profiles
 {
     public Guid LocalId { get; init; } = Guid.NewGuid();
-    public int FormatVersion { get; init; } = 2;
+    public int FormatVersion => 3;
     public Settings Defaults { get; set; } = new();
     public Guid LastId { get; set; }
-    public bool MinimizeToTray { get; set; }
     public Dictionary<Guid, string> Hosts { get; init; } = [];
     public Dictionary<Guid, LocationProfile> Items { get; init; } = [];
     private int? migratedFrom;
@@ -159,7 +164,7 @@ internal sealed class Profiles
 
     private void Validate()
     {
-        if (FormatVersion != 2 || LocalId == Guid.Empty || Defaults is not { Valid: true } ||
+        if (LocalId == Guid.Empty || Defaults is not { Valid: true } ||
             Hosts == null || Items == null ||
             Hosts.Any(p => p.Key == Guid.Empty || p.Key == LocalId || !ValidHost(p.Value)) ||
             Items.Any(p => p.Key == Guid.Empty || p.Value is not { Valid: true } ||
@@ -170,10 +175,14 @@ internal sealed class Profiles
 
     private static Profiles Upgrade(Legacy legacy, int version)
     {
-        Settings Migrate(Settings value) => version == 0 && value.Delay == 200 ? value with { Delay = 0 } : value;
+        Settings Migrate(Settings value) => value with
+        {
+            Delay = version == 0 && value.Delay == 200 ? 0 : value.Delay,
+            MinimizeToTray = legacy.MinimizeToTray
+        };
         if (legacy.Defaults is not { Valid: true } || legacy.Devices == null) throw new InvalidDataException();
         var result = new Profiles { LocalId = legacy.LocalId, Defaults = Migrate(legacy.Defaults),
-            MinimizeToTray = legacy.MinimizeToTray, migratedFrom = version };
+            migratedFrom = version };
         foreach (var (device, entry) in legacy.Devices)
         {
             if (entry is not { Valid: true }) throw new InvalidDataException();
@@ -202,11 +211,19 @@ internal sealed class Profiles
         {
             0 or 1 when root.TryGetProperty(nameof(Defaults), out _) || root.TryGetProperty("Devices", out _) =>
                 Upgrade(root.Deserialize<Legacy>() ?? throw new InvalidDataException(), version),
-            2 when root.TryGetProperty(nameof(LocalId), out _) && root.TryGetProperty(nameof(Items), out _) &&
+            2 or 3 when root.TryGetProperty(nameof(LocalId), out _) && root.TryGetProperty(nameof(Items), out _) &&
                 root.TryGetProperty(nameof(Hosts), out _) => root.Deserialize<Profiles>() ?? throw new InvalidDataException(),
             _ => throw new InvalidDataException("Unknown or incomplete profile version.")
         };
         result.Validate();
+        if (version == 2)
+        {
+            bool minimize = root.TryGetProperty(nameof(Settings.MinimizeToTray), out var setting) && setting.Deserialize<bool>();
+            result.Defaults = result.Defaults with { MinimizeToTray = minimize };
+            foreach (var (id, item) in result.Items.ToArray())
+                result.Items[id] = item with { Options = item.Options with { MinimizeToTray = minimize } };
+            result.migratedFrom = 2;
+        }
         return result;
     }
 
