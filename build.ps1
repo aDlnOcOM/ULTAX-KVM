@@ -70,11 +70,10 @@ if ($Preview) {
 Copy-Item -LiteralPath '.\README.md', '.\LICENSE' -Destination $output -Force
 New-Item -ItemType Directory -Path "$output\docs" -Force | Out-Null
 Copy-Item -LiteralPath '.\docs\virtual-display.md' -Destination "$output\docs" -Force
-Copy-Item -LiteralPath '.\docs\0.1.3-dev.1.md' -Destination "$output\docs" -Force
-Copy-Item -LiteralPath '.\docs\0.1.3-dev.2.md' -Destination "$output\docs" -Force
-Copy-Item -LiteralPath '.\docs\0.1.3-dev.3.md' -Destination "$output\docs" -Force
-Copy-Item -LiteralPath '.\docs\0.1.3-dev.4.md' -Destination "$output\docs" -Force
-Copy-Item -LiteralPath '.\docs\0.1.3-dev.5.md' -Destination "$output\docs" -Force
+$version = ([xml](Get-Content -LiteralPath '.\src\Kvm\Kvm.csproj' -Raw)).Project.PropertyGroup.Version
+if ($version -notmatch '^\d+\.\d+\.\d+(-dev\.\d+)?$') { throw "Unexpected release version: $version" }
+$guide = if ($version -like '*-dev.*') { "docs\$version.md" } else { "docs\releases\$version.md" }
+Copy-Item -LiteralPath $guide -Destination "$output\docs\release-notes.md" -Force
 $runtime = (Get-Content -LiteralPath "$output\ULTAXKVM.runtimeconfig.json" -Raw | ConvertFrom-Json).runtimeOptions
 $core = ($runtime.includedFrameworks | Where-Object name -eq 'Microsoft.NETCore.App').version
 $desktop = ($runtime.includedFrameworks | Where-Object name -eq 'Microsoft.WindowsDesktop.App').version
@@ -91,17 +90,15 @@ foreach ($file in 'ULTAXKVM.exe', 'ULTAXKVM.dll', 'hostfxr.dll', 'hostpolicy.dll
 }
 $expected = $published + @(
     'UltaxInput.dll', 'UltaxAudio.dll', 'UltaxVideo.dll', 'UltaxCodec.dll',
-    'README.md', 'LICENSE', 'docs\virtual-display.md', 'docs\0.1.3-dev.1.md', 'docs\0.1.3-dev.2.md',
-    'docs\0.1.3-dev.3.md', 'docs\0.1.3-dev.4.md', 'docs\0.1.3-dev.5.md',
+    'README.md', 'LICENSE', 'docs\virtual-display.md', 'docs\release-notes.md',
     'docs\dotnet\LICENSE.TXT', 'docs\dotnet\THIRD-PARTY-NOTICES.TXT', 'docs\dotnet\WindowsDesktop-LICENSE.txt'
 )
 $files = Get-ChildItem -LiteralPath $output -File -Force -Recurse |
     ForEach-Object { $_.FullName.Substring($output.Length + 1) }
 $mismatch = Compare-Object $expected $files
 if ($mismatch) { throw "Unexpected or missing release files: $($mismatch.InputObject -join ', ')" }
-$version = ([xml](Get-Content -LiteralPath '.\src\Kvm\Kvm.csproj' -Raw)).Project.PropertyGroup.Version
 $product = (Get-Item -LiteralPath "$output\ULTAXKVM.exe").VersionInfo.ProductVersion
-if ($version -notmatch '^\d+\.\d+\.\d+(-dev\.\d+)?$' -or $product.Split('+')[0] -ne $version) {
+if ($product.Split('+')[0] -ne $version) {
     throw "Unexpected release version: $product"
 }
 $name = "ULTAXKVM-$version-win-x64.zip"
