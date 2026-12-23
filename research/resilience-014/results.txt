@@ -1,0 +1,86 @@
+RUN 1
+OS=10.0.19045.0 runtime=10.0.16
+WPF preview hidden=True timer-ticks=30 protocol-roundtrips=30 connected=True
+handoff origin=edge file=idle motion=100/100 return-offers=100/100 explicit-release=100/100
+handoff origin=edge file=cancel-A motion=100/100 return-offers=100/100 explicit-release=100/100
+handoff origin=edge file=cancel-B motion=100/100 return-offers=100/100 explicit-release=100/100
+handoff origin=edge file=complete motion=100/100 return-offers=100/100 explicit-release=100/100
+handoff origin=manual file=idle motion=100/100 return-offers=0/100 explicit-release=100/100
+handoff origin=manual file=cancel-A motion=100/100 return-offers=0/100 explicit-release=100/100
+handoff origin=manual file=cancel-B motion=100/100 return-offers=0/100 explicit-release=100/100
+handoff origin=manual file=complete motion=100/100 return-offers=0/100 explicit-release=100/100
+audio active-B-start-send=False active-B-start-listen=False preapproved-live=True stop=True
+video takeover-pending=False takeover-after-decline=True offer-while-active=False
+receiver active-route closed-same-inventory=False closed-dpi-change=True released=True control-port-unchanged=True
+edge consumed=True retries-in-125-polls=0 rearm-5px=False rearm-6px=True
+park 750ms=True 751ms=False focus-change=False
+profile JSON=ok primary=24830 next-dial=24835
+restore same=True dpi+number=True missing-mm=False rotation=False
+profile unselected new-profile=True original-unchanged=True
+profile explicit-port saved-primary=25991 other-primary=25990
+writer paused depth=512 closed-at-512=False closed-at-513=True
+dispatcher requested-ms=8 UI-stall-ms=200 tick-gap-ms=203
+video TLS frame=1 payload=ok ACK=ok
+video TLS same-channel frame=2 payload=ok ACK=withheld timeout-ms=5001
+video refused timeout-ms=7000 spare-contacted=False control-closed=False
+video TLS JPEG decoded=2 presentation-2=blocked sender-timeout-ms=4995
+watchdog TLS pong-delay-500ms=ok next-pong=withheld other-input=8 closed-after-last-pong-ms=1498 released=True
+END
+
+RUN 2
+OS=10.0.19045.0 runtime=10.0.16
+WPF preview hidden=True timer-ticks=30 protocol-roundtrips=30 connected=True
+handoff origin=edge file=idle motion=100/100 return-offers=100/100 explicit-release=100/100
+handoff origin=edge file=cancel-A motion=100/100 return-offers=100/100 explicit-release=100/100
+handoff origin=edge file=cancel-B motion=100/100 return-offers=100/100 explicit-release=100/100
+handoff origin=edge file=complete motion=100/100 return-offers=100/100 explicit-release=100/100
+handoff origin=manual file=idle motion=100/100 return-offers=0/100 explicit-release=100/100
+handoff origin=manual file=cancel-A motion=100/100 return-offers=0/100 explicit-release=100/100
+handoff origin=manual file=cancel-B motion=100/100 return-offers=0/100 explicit-release=100/100
+handoff origin=manual file=complete motion=100/100 return-offers=0/100 explicit-release=100/100
+audio active-B-start-send=False active-B-start-listen=False preapproved-live=True stop=True
+video takeover-pending=False takeover-after-decline=True offer-while-active=False
+receiver active-route closed-same-inventory=False closed-dpi-change=True released=True control-port-unchanged=True
+edge consumed=True retries-in-125-polls=0 rearm-5px=False rearm-6px=True
+park 750ms=True 751ms=False focus-change=False
+profile JSON=ok primary=24830 next-dial=24835
+restore same=True dpi+number=True missing-mm=False rotation=False
+profile unselected new-profile=True original-unchanged=True
+profile explicit-port saved-primary=25991 other-primary=25990
+writer paused depth=512 closed-at-512=False closed-at-513=True
+dispatcher requested-ms=8 UI-stall-ms=200 tick-gap-ms=204
+video TLS frame=1 payload=ok ACK=ok
+video TLS same-channel frame=2 payload=ok ACK=withheld timeout-ms=4999
+video refused timeout-ms=7000 spare-contacted=False control-closed=False
+video TLS JPEG decoded=2 presentation-2=blocked sender-timeout-ms=4996
+watchdog TLS pong-delay-500ms=ok next-pong=withheld other-input=8 closed-after-last-pong-ms=1497 released=True
+END
+
+RUN 3
+OS=10.0.19045.0 runtime=10.0.16
+WPF preview hidden=True timer-ticks=30 protocol-roundtrips=30 connected=True
+handoff origin=edge file=idle motion=100/100 return-offers=100/100 explicit-release=100/100
+handoff origin=edge file=cancel-A motion=100/100 return-offers=100/100 explicit-release=100/100
+handoff origin=edge file=cancel-B motion=100/100 return-offers=100/100 explicit-release=100/100
+handoff origin=edge file=complete motion=100/100 return-offers=100/100 explicit-release=100/100
+handoff origin=manual file=idle motion=100/100 return-offers=0/100 explicit-release=100/100
+handoff origin=manual file=cancel-A motion=100/100 return-offers=0/100 explicit-release=100/100
+handoff origin=manual file=cancel-B motion=100/100 return-offers=0/100 explicit-release=100/100
+handoff origin=manual file=complete motion=100/100 return-offers=0/100 explicit-release=100/100
+audio active-B-start-send=False active-B-start-listen=False preapproved-live=True stop=True
+video takeover-pending=False takeover-after-decline=True offer-while-active=False
+receiver active-route closed-same-inventory=False closed-dpi-change=True released=True control-port-unchanged=True
+edge consumed=True retries-in-125-polls=0 rearm-5px=False rearm-6px=True
+park 750ms=True 751ms=False focus-change=False
+profile JSON=ok primary=24830 next-dial=24835
+restore same=True dpi+number=True missing-mm=False rotation=False
+profile unselected new-profile=True original-unchanged=True
+profile explicit-port saved-primary=25991 other-primary=25990
+writer paused depth=512 closed-at-512=False closed-at-513=True
+dispatcher requested-ms=8 UI-stall-ms=200 tick-gap-ms=205
+video TLS frame=1 payload=ok ACK=ok
+video TLS same-channel frame=2 payload=ok ACK=withheld timeout-ms=5000
+video refused timeout-ms=7000 spare-contacted=False control-closed=False
+video TLS JPEG decoded=2 presentation-2=blocked sender-timeout-ms=4990
+watchdog TLS pong-delay-500ms=ok next-pong=withheld other-input=8 closed-after-last-pong-ms=1499 released=True
+END

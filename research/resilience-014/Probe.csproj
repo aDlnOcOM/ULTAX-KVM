@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Build an isolated harness against the exact source under investigation. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetPlatformMoniker>Windows,Version=7.0</TargetPlatformMoniker>
+    <TargetPlatformDisplayName>Windows</TargetPlatformDisplayName>
+    <PlatformTarget>x64</PlatformTarget>
+    <UseWPF>true</UseWPF>
+    <OutputType>Exe</OutputType>
+    <DisableWinExeOutputInference>true</DisableWinExeOutputInference>
+    <StartupObject>Ultax.SelfTest</StartupObject>
+    <RootNamespace>Ultax</RootNamespace>
+    <AssemblyName>ULTAXKVM</AssemblyName>
+    <ApplicationIcon>../../src/Kvm/Ultax.ico</ApplicationIcon>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Probe.cs" />
+    <Compile Include="../../src/Kvm/*.cs" />
+    <ApplicationDefinition Include="../../src/Kvm/App.xaml" Link="App.xaml" />
+    <Page Include="../../src/Kvm/MainWindow.xaml" Link="MainWindow.xaml" />
+    <Resource Include="../../src/Kvm/Fonts/*.ttf" Link="Fonts/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>
