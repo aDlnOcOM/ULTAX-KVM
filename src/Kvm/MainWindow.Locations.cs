@@ -1,0 +1,200 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Windows;
+using System.Windows.Controls;
+
+namespace Ultax;
+
+public partial class MainWindow
+{
+    private TextBlock? portInfo;
+
+    private void RenderActivePorts()
+    {
+        if (portInfo == null || link == null) return;
+        var audio = link.ActiveAudioPort;
+        var video = link.ActiveVideoPort;
+        string label = link.MediaPorts == null ? "Версия второго ПК использует фиксированные порты." :
+            "Резервные порты " + (string.IsNullOrWhiteSpace(link.MediaPorts.Reserves) ? "отключены" : link.MediaPorts.Reserves);
+        if (currentRoute.Live) label += "    ·    Звук " + (audio > 0 ? audio : Pairing.AudioPort);
+        if (link.Video.Accepted) label += "    ·    Видео " + (video > 0 ? video : Pairing.VideoPort);
+        if (portInfo.Text != label) portInfo.Text = label;
+    }
+
+    private static string PortFailure(SocketException error, string channel) => error.SocketErrorCode switch
+    {
+        SocketError.AddressAlreadyInUse => $"Все доступные порты заняты ({channel}). Проверьте резервные порты профиля.",
+        SocketError.AccessDenied => $"Windows запретила открытие порта ({channel}). Проверьте разрешения.",
+        SocketError.ConnectionRefused => $"Второй ПК отклонил подключение ({channel}). Проверьте приём и порты.",
+        SocketError.TimedOut => $"Второй ПК не ответил вовремя ({channel}). Проверьте соединение.",
+        SocketError.AddressNotAvailable => "Сетевой адрес недоступен. Обновите список интерфейсов.",
+        _ => $"Нет подключения ({channel}). Проверьте адрес, сеть и разрешения Windows."
+    };
+
+    private void ActivateProfile(Guid id)
+    {
+        if (!book.Items.TryGetValue(id, out var profile) || exiting) return;
+        Reopen();
+        var available = Lan.Addresses();
+        int index = profile.InterfaceIndex(available);
+        if (available.Length == 0 || profile.LocalAddress.Length != 0 && index < 0 ||
+            profile.Controller && (!IPAddress.TryParse(profile.Address, out var target) || available.Contains(target)))
+        {
+            Footer.Text = "Проверьте адрес второго ПК и сетевой интерфейс профиля «" + profile.Label + "».";
+            return;
+        }
+        if (connecting != null)
+        {
+            if (link != null && selectedId == id) { Switch(View.Connection); return; }
+            var previous = connecting;
+            string warning = Transferring ? "Незавершённая передача данных прервётся. " : "";
+            if (MessageBox.Show(this, warning + "Завершить текущий сеанс и активировать «" + profile.Label + "»?",
+                "Смена профиля", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes ||
+                previous != connecting) return;
+            Cancel("");
+        }
+        addresses = available;
+        SelectProfile(id);
+        _ = Connect(profile.Controller ? IPAddress.Parse(profile.Address) : addresses[selectedIp], profile.Controller);
+    }
+
+    private void RenderProfiles()
+    {
+        bool idle = connecting == null && link == null;
+        var top = Section(ProfileName + "  ·  Текущий профиль",
+            $"{Shortcut}    ·    Мышь {Math.Round(speed * 100)} %    ·    Переход {SideLabel(edge).ToLowerInvariant()}    ·    {edgeDelay} мс");
+        var actions = Row(top);
+        if (idle)
+        {
+            AddButton(actions, "Создать профиль", () => EditLocation(Guid.Empty, new("", book.Defaults, "")), true);
+            if (selectedId != Guid.Empty)
+                AddButton(actions, "По умолчанию", () => { SelectProfile(Guid.Empty); Switch(View.Profiles); });
+        }
+        AddButton(actions, "Экраны", () => Switch(View.Edges));
+        AddButton(actions, "Управление", () => Switch(View.Options));
+        AddButton(actions, "Звук", () => AudioClick(this, new()));
+        if (book.Items.Count == 0)
+        {
+            var help = Section("Первое подключение",
+                "Создайте профиль для нужной сети или подключитесь вручную. После сверки кода программа запомнит второй ПК.");
+            AddButton(Row(help), "Подключить ПК", () => Switch(View.Connection));
+        }
+        foreach (var (id, item) in book.Items.OrderByDescending(p => p.Key == selectedId).ThenBy(p => p.Value.Label))
+        {
+            var host = book.Hosts.GetValueOrDefault(item.DeviceId) ?? "Первое подключение";
+            string endpoint = item.Controller ? item.Address :
+                item.LocalAddress.Length == 0 ? "Местная сеть" : item.LocalAddress;
+            var role = item.Controller ? "Управление" : "Приём";
+            var card = Section(item.Label, $"{role}    ·    {endpoint}:{item.Plan.Primary}    ·    {host}");
+            var row = Row(card);
+            if (idle || id != selectedId)
+                AddButton(row, "Активировать", () => ActivateProfile(id), id == selectedId);
+            if (!idle) continue;
+            if (id != selectedId)
+                AddButton(row, "Выбрать", () => { SelectProfile(id); Switch(View.Profiles); });
+            AddButton(row, "Редактировать", () => EditLocation(id, item));
+            AddButton(row, "Копировать", () => EditLocation(Guid.Empty, item with
+            {
+                Label = item.Label[..Math.Min(48, item.Label.Length)] + " · копия", LastPort = 0, LastInterface = ""
+            }));
+            AddButton(row, "Удалить", () =>
+            {
+                if (MessageBox.Show(this, "Удалить профиль «" + item.Label + "»?", "ULTAX KVM",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                book.Forget(id);
+                if (id == selectedId) SelectProfile(Guid.Empty);
+                Switch(View.Profiles);
+                Footer.Text = Persist() ? "Профиль удалён." : "Изменения действуют только до выхода.";
+            });
+        }
+        Section("Как пользоваться профилями", "Сохраните профиль и настройте экраны, управление, звук, видео и буфер. «Активировать» сразу начинает подключение или приём. Сверьте код на обоих ПК.");
+    }
+
+    private void EditLocation(Guid id, LocationProfile item)
+    {
+        if (connecting != null || link != null) return;
+        Body.Children.Clear();
+        Page.ScrollToTop();
+        var panel = Section(id == Guid.Empty ? "Новый профиль" : "Редактирование профиля",
+            "Настройки сохраняются отдельно. Для подключения нажмите «Активировать» в списке профилей.");
+        TextBox Input(Panel parent, string title, string value, int width, int max)
+        {
+            var row = Row(parent);
+            var label = Text(title);
+            label.Width = 185;
+            row.Children.Add(label);
+            return Field(row, title, value, width, max);
+        }
+        var name = Input(panel, "Название", item.Label, 320, 63);
+        var deviceId = item.DeviceId;
+        if (id == Guid.Empty && deviceId != Guid.Empty)
+        {
+            var bindings = Row(panel);
+            void ChooseDevice(Guid selected)
+            {
+                deviceId = selected;
+                bindings.Children.Clear();
+                AddButton(bindings, book.Hosts[item.DeviceId], () => ChooseDevice(item.DeviceId), selected != Guid.Empty);
+                AddButton(bindings, "Другой ПК", () => ChooseDevice(Guid.Empty), selected == Guid.Empty);
+            }
+            ChooseDevice(deviceId);
+        }
+        var roles = Row(panel);
+        bool send = item.Controller;
+        var ip = Input(panel, "IP второго ПК", item.Address, 215, 15);
+        void RenderRole()
+        {
+            ip.IsEnabled = send;
+            roles.Children.Clear();
+            AddButton(roles, "Управлять вторым ПК", () => { send = true; RenderRole(); }, send);
+            AddButton(roles, "Принимать управление", () => { send = false; RenderRole(); }, !send);
+        }
+        RenderRole();
+        var local = item.LocalAddress;
+        var adapters = Section("Интерфейс этого ПК", "Выберите локальный IPv4. В автоматическом режиме Windows выбирает маршрут для управления. Приём использует последний рабочий адрес или первый доступный.");
+        var choices = Row(adapters);
+        void RenderAddresses()
+        {
+            choices.Children.Clear();
+            var list = addresses.Select(ip => ip.ToString()).ToArray();
+            AddButton(choices, "Автоматически", () => { local = ""; RenderAddresses(); }, local.Length == 0);
+            foreach (var address in list)
+                AddButton(choices, address, () => { local = address; RenderAddresses(); }, address == local);
+            if (local.Length != 0 && !list.Contains(local)) choices.Children.Add(Text(local + " · недоступен"));
+        }
+        RenderAddresses();
+        var network = Section("Порты TCP",
+            "Укажите до шести резервных портов через запятую. Используйте одинаковый список на обоих ПК. Пустое поле отключает резерв. Звук и видео сначала используют 24831 и 24832.");
+        var primary = Input(network, "Управление", item.Plan.Primary.ToString(), 105, 5);
+        var reserve = Input(network, "Резервные порты", item.Plan.Reserves, 355, 64);
+        var save = Row(network);
+        AddButton(save, "Сохранить и выбрать", () =>
+        {
+            if (connecting != null || link != null) return;
+            var label = name.Text.Trim();
+            if (label.Length == 0 || book.Items.Any(p => p.Key != id && string.Equals(p.Value.Label, label, StringComparison.OrdinalIgnoreCase)))
+            { Footer.Text = "Задайте уникальное название профиля."; name.Focus(); return; }
+            string remote = send ? ip.Text.Trim() : deviceId == Guid.Empty ? "" : item.Address;
+            if (send && !PortPlan.Private(remote))
+            { Footer.Text = "Введите локальный IPv4 второго ПК."; ip.Focus(); return; }
+            if (!PortPlan.Parse(primary.Text, out int port))
+            { Footer.Text = "Допустимый порт управления от 1024 до 65535."; primary.Focus(); return; }
+            var plan = new PortPlan(port, reserve.Text.Trim());
+            if (!plan.TryReserves(out var numbers))
+            { Footer.Text = "Укажите до 6 разных портов от 1024 до 65535. Исключите основные порты."; reserve.Focus(); return; }
+            plan = plan with { Reserves = string.Join(", ", numbers) };
+            var changed = item.Plan != plan || item.Controller != send || item.LocalAddress != local || item.Address != remote;
+            var updated = item with { Label = label, DeviceId = deviceId, Controller = send, Address = remote, LocalAddress = local,
+                Ports = plan, LastPort = changed ? 0 : item.LastPort, LastInterface = changed ? "" : item.LastInterface };
+            if (!updated.Valid) { Footer.Text = "Проверьте настройки профиля."; return; }
+            var key = id == Guid.Empty ? book.Add(updated) : id;
+            book.Items[key] = updated;
+            SelectProfile(key);
+            Switch(View.Profiles);
+            Footer.Text = Persist() ? "Выбран профиль «" + updated.Label + "»." : "Изменения действуют только до выхода.";
+        }, true);
+        AddButton(save, "Отмена", () => Switch(View.Profiles));
+        name.Focus();
+        name.SelectAll();
+    }
+}

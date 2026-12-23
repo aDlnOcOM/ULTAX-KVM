@@ -75,6 +75,7 @@ public partial class App : Application
                 surface.Close();
                 Console.WriteLine("PASS physical bounds of a hidden per-monitor WPF surface");
                 Ultax.MainWindow.CheckModeUI();
+                Ultax.MainWindow.CheckLocationUI();
                 DropCheck.CheckFileList();
                 Task.Run(SelfTest.Run).GetAwaiter().GetResult();
                 Shutdown(0);
@@ -133,7 +134,7 @@ public partial class App : Application
         }
         Console.WriteLine("PASS control window layouts (manual and edge).");
         double minimum = double.PositiveInfinity;
-        const int states = 43;
+        const int states = 45;
         Size[] sizes = [new(1120,744), new(952,628), new(853,480), new(500,440)];
         for (int i = 0; i < states * sizes.Length; ++i)
         {

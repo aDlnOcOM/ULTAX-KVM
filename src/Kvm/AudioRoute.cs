@@ -41,6 +41,7 @@ internal sealed partial class Link
     {
         var previous = soundLease;
         soundLease = null;
+        RenewEndpoint(ref audioEndpoint, false);
         previous?.Cancel();
     }
 
@@ -49,6 +50,7 @@ internal sealed partial class Link
         StopAudioLease();
         if (closed) return;
         if (audio.Live) soundLease = new CancellationTokenSource();
+        RenewEndpoint(ref audioEndpoint, audio.Live);
         AudioChanged?.Invoke();
     }
 
@@ -95,25 +97,33 @@ internal static partial class Pairing
     internal const int AudioPort = 24831;
 
     internal static async Task<SslStream> OpenAudio(PairedConnection pair, bool controller, AudioRoute route,
-        IPAddress local, IPAddress peer, CancellationToken ct, int port = AudioPort)
+        IPAddress local, IPAddress peer, CancellationToken ct, int port = AudioPort, Link? session = null)
     {
         if (!pair.SupportsAudio || !route.Live) throw new InvalidOperationException();
-        return await OpenMedia(pair, controller, local, peer, ct, port, AudioProtocol, route.Hello, route.Matches);
+        return await OpenMedia(pair, controller, local, peer, ct, port, AudioProtocol, route.Hello, route.Matches, session: session);
     }
 
     // Each media channel is pinned to the two identities already confirmed on the control connection.
     private static async Task<SslStream> OpenMedia(PairedConnection pair, bool controller, IPAddress local,
         IPAddress peer, CancellationToken ct, int port, SslApplicationProtocol protocol, Frame greeting,
-        Func<Frame, bool> matches, SslApplicationProtocol? fallback = null)
+        Func<Frame, bool> matches, SslApplicationProtocol? fallback = null, Link? session = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(7));
         var token = deadline.Token;
+        var negotiated = pair.SupportsPorts ? session?.MediaPorts : null;
         Socket socket;
         if (!controller)
         {
-            using var listener = new TcpListener(local, port) { ExclusiveAddressUse = true };
-            listener.Start(1);
+            TcpListener bound;
+            try { bound = Lan.Listen(local, negotiated == null ? [port] : session!.MediaCandidates(greeting, port)); }
+            catch (SocketException)
+            {
+                if (negotiated != null) session!.AnnounceEndpoint(greeting, 0);
+                throw;
+            }
+            using var listener = bound;
+            if (negotiated != null) session!.AnnounceEndpoint(greeting, ((IPEndPoint)listener.LocalEndpoint).Port);
             while (true)
             {
                 socket = await listener.AcceptSocketAsync(token);
@@ -123,6 +133,7 @@ internal static partial class Pairing
         }
         else
         {
+            if (negotiated != null) port = await session!.WaitEndpoint(greeting, port, token);
             while (true)
             {
                 socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);

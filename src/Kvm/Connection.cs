@@ -13,7 +13,7 @@ using System.Threading.Channels;
 
 namespace Ultax;
 
-internal static class Lan
+internal static partial class Lan
 {
     internal const int Port = 24830;
     internal static bool Private(IPAddress ip)
@@ -59,37 +59,20 @@ internal static class Lan
         return addresses.OrderByDescending(x => x.Preferred).Select(x => x.Address).Distinct().ToArray();
     }
 
-    internal static async Task<TcpClient> Open(IPAddress ip, bool controller, CancellationToken ct)
-    {
-        if (!Private(ip)) throw new InvalidDataException("Укажите локальный IPv4-адрес.");
-        if (controller)
-        {
-            var socket = new TcpClient(AddressFamily.InterNetwork);
-            try { await socket.ConnectAsync(ip, Port, ct); return socket; }
-            catch { socket.Dispose(); throw; }
-        }
-        using var listener = new TcpListener(ip, Port);
-        listener.Start(1);
-        while (true)
-        {
-            var socket = await listener.AcceptTcpClientAsync(ct);
-            if (socket.Client.RemoteEndPoint is IPEndPoint address && Private(address.Address)) return socket;
-            socket.Dispose();
-        }
-    }
 }
 
 internal sealed class PairingRejected : Exception;
 
 internal sealed record PairedConnection(SslStream Stream, string Name, Guid Device, X509Certificate2 Certificate,
     byte[] PeerPin, bool SupportsAudio, bool SupportsVideo, bool SupportsEdgeMap, bool SupportsPairs,
-    bool SupportsV8) : IDisposable
+    bool SupportsV8, bool SupportsPorts = false) : IDisposable
 {
     public void Dispose() { Stream.Dispose(); Certificate.Dispose(); }
 }
 
 internal static partial class Pairing
 {
+    private static readonly SslApplicationProtocol NegotiatedPorts = new("ultax-kvm/9");
     private static readonly SslApplicationProtocol Desktop = new("ultax-kvm/8");
     private static readonly SslApplicationProtocol Pairs = new("ultax-kvm/7");
     private static readonly SslApplicationProtocol Mapped = new("ultax-kvm/6");
@@ -132,7 +115,7 @@ internal static partial class Pairing
     }
 
     internal static async Task<PairedConnection> Authenticate(TcpClient socket, bool controller,
-        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 8)
+        Guid device, Func<string, Task<bool>> confirm, CancellationToken ct, int maxVersion = 9, Guid expected = default)
     {
         socket.NoDelay = true;
         var cert = Identity();
@@ -141,7 +124,8 @@ internal static partial class Pairing
             3 => [Legacy], 4 => [WithSound, Legacy], 5 => [Protocol, WithSound, Legacy],
             6 => [Mapped, Protocol, WithSound, Legacy],
             7 => [Pairs, Mapped, Protocol, WithSound, Legacy],
-            _ => [Desktop, Pairs, Mapped, Protocol, WithSound, Legacy]
+            8 => [Desktop, Pairs, Mapped, Protocol, WithSound, Legacy],
+            _ => [NegotiatedPorts, Desktop, Pairs, Mapped, Protocol, WithSound, Legacy]
         };
         var stream = new SslStream(socket.GetStream(), false, Provisional);
         try
@@ -160,7 +144,8 @@ internal static partial class Pairing
                     EnabledSslProtocols = Allowed, ApplicationProtocols = protocols,
                     AllowRenegotiation = false, AllowTlsResume = false
                 }, ct);
-            bool desktop = stream.NegotiatedApplicationProtocol == Desktop;
+            bool ports = stream.NegotiatedApplicationProtocol == NegotiatedPorts;
+            bool desktop = ports || stream.NegotiatedApplicationProtocol == Desktop;
             bool pairs = desktop || stream.NegotiatedApplicationProtocol == Pairs;
             bool mapped = pairs || stream.NegotiatedApplicationProtocol == Mapped;
             bool video = mapped || stream.NegotiatedApplicationProtocol == Protocol;
@@ -193,7 +178,15 @@ internal static partial class Pairing
                 char.GetUnicodeCategory(c) is System.Globalization.UnicodeCategory.Format
                 or System.Globalization.UnicodeCategory.LineSeparator
                 or System.Globalization.UnicodeCategory.ParagraphSeparator)) throw new InvalidDataException();
-            return new(stream, host, peerId, cert, peer, audio, video, mapped, pairs, desktop);
+            bool matches = expected == Guid.Empty || peerId == expected;
+            if (ports)
+            {
+                // Finish checking both profile bindings before starting any sharing.
+                await stream.WriteAsync(new byte[] { matches ? (byte)1 : (byte)0 }, ct);
+                if (matches) await AcceptPeer(stream, ct);
+            }
+            if (!matches) throw new UnexpectedDevice();
+            return new(stream, host, peerId, cert, peer, audio, video, mapped, pairs, desktop, ports);
         }
         catch { stream.Dispose(); cert.Dispose(); throw; }
     }
@@ -206,7 +199,7 @@ internal enum Op
     ClipMode = 20, ClipOffer, ClipPull, ClipData, ClipAck, ClipAbort, ClipImage, ClipFiles, ClipDrag, DragEnd, DragReady = 31,
     AudioChoice = 30,
     VideoOffer = 40, VideoAccept, VideoStop, VideoFrame, VideoAck, VideoFormat,
-    EdgePairPlan = 50
+    EdgePairPlan = 50, AudioEndpoint = 51, VideoEndpoint = 52
 }
 
 internal readonly record struct Frame(Op Kind, int Id, int X = 0, int Y = 0)
@@ -350,6 +343,9 @@ internal sealed partial class Link(bool controller, IInput input, Func<uint>? re
                     break;
                 case >= Op.ClipMode and <= Op.DragEnd or Op.DragReady:
                     ReceiveClip(packet, block);
+                    break;
+                case Op.AudioEndpoint or Op.VideoEndpoint:
+                    ReceiveEndpoint(packet);
                     break;
                 case Op.AudioChoice:
                     ReceiveAudioChoice(packet);

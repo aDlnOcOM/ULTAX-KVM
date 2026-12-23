@@ -102,6 +102,12 @@ public partial class MainWindow
             new("")
         };
         void OpenView(View view) { Reopen(); Switch(view); }
+        foreach (var (id, profile) in book.Items.OrderBy(p => p.Value.Label))
+        {
+            if (session != null && id == selectedId) continue;
+            items.Add(new("Активировать · " + profile.Label, () => ActivateProfile(id)));
+        }
+        if (book.Items.Count != 0) items.Add(new(""));
         if (approval != null) items.Add(new("Подтвердить подключение…", () => OpenView(View.Connection)));
         if (session?.Video is { Busy: true, Accepted: false } && !controller)
             items.Add(new("Запрос показа…", () => OpenView(View.Video)));

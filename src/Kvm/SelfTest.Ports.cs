@@ -1,0 +1,144 @@
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+
+namespace Ultax;
+
+internal static partial class SelfTest
+{
+    private static async Task CheckPorts()
+    {
+        var basic = new PortPlan();
+        Verify(basic.DialOrder(24835).SequenceEqual([24835, 24830, 24833, 24834, 24836]) &&
+            basic.DialOrder(25111).SequenceEqual(basic.Candidates(24830)) &&
+            new PortPlan(25000, "").Candidates(25000).SequenceEqual([25000]),
+            "prefer only configured last-good ports and allow disabling fallback");
+        Verify(new[] { "1", "65536", "24831", "24832", "24830", "4500, 4500", "5000,,6000",
+            "5000,5001,5002,5003,5004,5005,5006" }.All(s => !new PortPlan(24830, s).TryReserves(out _)),
+            "invalid, repeated, oversized and ambiguous port lists rejected");
+        using (var restricted = new Link(true, new FakeInput()) { MediaPorts = new PortPlan(25000, "") })
+        {
+            restricted.EnableVideo(true);
+            restricted.OfferVideo(1280, 720);
+            restricted.Receive(restricted.Video.Hello);
+            restricted.Receive(new(Op.VideoEndpoint, restricted.Video.Id, 0, 32000));
+            try
+            {
+                await restricted.WaitEndpoint(restricted.Video.Hello, Pairing.VideoPort, CancellationToken.None);
+                throw new InvalidDataException("Unconfigured port accepted.");
+            }
+            catch (ChannelPortError) { }
+            Verify(!restricted.IsClosed, "unconfigured video port is rejected before opening a socket");
+        }
+        Verify(PortPlan.ParseDestination("192.168.1.4:25000", 24830)?.Port == 25000 &&
+            PortPlan.ParseDestination("10.10.0.1", 25100)?.Port == 25100 &&
+            new[] { "10.0.0.1:0", "10.0.0.1:5000:5", "8.8.8.8", "10.1", "localhost", "127.0.0.1" }
+                .All(s => PortPlan.ParseDestination(s, Lan.Port) == null), "parse private IPv4 with optional explicit port");
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ct = timeout.Token;
+        var ip = IPAddress.Loopback;
+        static int Number(TcpListener server) => ((IPEndPoint)server.LocalEndpoint).Port;
+        using var controlBusy = Lan.Listen(ip, [0]);
+        using var soundBusy = Lan.Listen(ip, [0]);
+        using var videoBusy = Lan.Listen(ip, [0]);
+        int port = Number(controlBusy);
+        int spare = TestPort();
+        using var control = Lan.Listen(ip, [port, spare]);
+        Verify(Number(control) == spare, "receiver holds a reserve while another application owns the primary");
+        bool exhausted = false;
+        try { using var unavailable = Lan.Listen(ip, [port, spare]); }
+        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AccessDenied or SocketError.AddressAlreadyInUse)
+        { exhausted = true; }
+        Verify(exhausted, "exhausted control ports report a binding failure");
+
+        var controller = Guid.NewGuid();
+        var receiver = Guid.NewGuid();
+        var tried = new List<int>();
+        static Task<bool> Accept(string _) => Task.FromResult(true);
+        var dial = Lan.Dial(ip, ip, [port, spare], controller, receiver, Accept, ep => tried.Add(ep.Port), ct);
+        using var inbound = await control.AcceptTcpClientAsync(ct);
+        using var right = await Pairing.Authenticate(inbound, false, receiver, Accept, ct, expected: controller);
+        using var left = await dial;
+        Verify(tried.SequenceEqual([port, spare]) && left.Local.Address.Equals(ip) && left.Remote.Port == spare &&
+            left.Pair.SupportsPorts && right.SupportsPorts, "protocol 9 reaches a reserve after a nonresponsive listener and verifies both profile IDs");
+        using var reserved = Lan.Listen(ip, [0]);
+        int audioSpare = Number(reserved), videoSpare = TestPort();
+        reserved.Stop();
+        var plan = new PortPlan(port, $"{spare}, {audioSpare}, {videoSpare}");
+        using var a = new Link(true, new FakeInput()) { MediaPorts = plan, ControlPort = spare };
+        using var b = new Link(false, new FakeInput()) { MediaPorts = plan, ControlPort = spare };
+        foreach (var side in new[] { a, b })
+        {
+            side.EnableAudio(true);
+            side.EnableVideo(true);
+        }
+        var send = a.Run(left.Pair.Stream, ct);
+        var receive = b.Run(right.Stream, ct);
+        try
+        {
+            a.ChooseAudio(AudioMode.Listen);
+            b.ChooseAudio(AudioMode.Send);
+            await Until(() => a.Audio.Live && b.Audio.Live, ct);
+            int audioPort = Number(soundBusy);
+            var client = Pairing.OpenAudio(left.Pair, true, a.Audio, ip, ip, ct, audioPort, a);
+            using var audioB = await Pairing.OpenAudio(right, false, b.Audio, ip, ip, ct, audioPort, b);
+            using var audioA = await client;
+            Verify(audioA.IsMutuallyAuthenticated && audioB.IsMutuallyAuthenticated &&
+                a.ActiveAudioPort == audioSpare && b.ActiveAudioPort == audioSpare,
+                "busy audio port switches to an authenticated reserve distinct from control");
+            a.OfferVideo(1280, 720);
+            await Until(() => b.Video.Busy, ct);
+            b.AcceptVideo(b.Video);
+            await Until(() => a.Video.Accepted, ct);
+            int videoPort = Number(videoBusy);
+            var server = Pairing.OpenVideo(right, false, b.Video, ip, ip, ct, videoPort, session: b);
+            using var videoA = await Pairing.OpenVideo(left.Pair, true, a.Video, ip, ip, ct, videoPort, session: a);
+            using var videoB = await server;
+            Verify(videoA.IsMutuallyAuthenticated && videoB.IsMutuallyAuthenticated &&
+                a.ActiveVideoPort == videoSpare && b.ActiveVideoPort == videoSpare,
+                "simultaneous busy audio and video ports negotiate independent TLS channels");
+            await audioB.WriteAsync(new byte[] { 33 }, ct);
+            await videoA.WriteAsync(new byte[] { 48 }, ct);
+            byte[] probe = new byte[2];
+            await audioA.ReadExactlyAsync(probe.AsMemory(0, 1), ct);
+            await videoB.ReadExactlyAsync(probe.AsMemory(1, 1), ct);
+            Verify(probe.SequenceEqual(new byte[] { 33, 48 }), "audio and video traffic reaches only the intended peer channel");
+            int previous = a.Video.Id;
+            a.StopVideo(previous);
+            await Until(() => !b.Video.Busy, ct);
+            a.OfferVideo(1280, 720);
+            await Until(() => b.Video.Busy, ct);
+            b.AcceptVideo(b.Video);
+            await Until(() => a.Video.Accepted, ct);
+            a.Receive(new(Op.VideoEndpoint, previous, 0, videoSpare));
+            var pending = a.WaitEndpoint(a.Video.Hello, videoPort, ct);
+            Verify(!pending.IsCompleted, "a late port offer cannot activate a subsequent stream");
+            b.AnnounceEndpoint(b.Video.Hello, 0);
+            try { await pending; throw new InvalidDataException("Invalid port accepted."); }
+            catch (ChannelPortError) { }
+            a.StopVideo(a.Video.Id);
+            await Until(() => !b.Video.Busy, ct);
+            a.Request();
+            await Until(() => a.Active && b.Active, ct);
+            Verify(a.Audio.Live && b.Audio.Live, "failed video allocation leaves input and existing sound connected");
+        }
+        finally
+        {
+            timeout.Cancel();
+            try { await Task.WhenAll(send, receive); }
+            catch (Exception) when (send.IsCompleted && receive.IsCompleted) { }
+        }
+
+        using var secondDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = secondDeadline.Token;
+        tried.Clear();
+        var wrong = Lan.Dial(ip, ip, [spare, port], controller, Guid.NewGuid(), Accept, ep => tried.Add(ep.Port), token);
+        using var declined = await control.AcceptTcpClientAsync(token);
+        var partner = Pairing.Authenticate(declined, false, receiver, Accept, token, expected: controller);
+        try { await Task.WhenAll(wrong, partner); }
+        catch (Exception e) when (e is UnexpectedDevice or PairingRejected) { }
+        Verify(wrong.Exception?.GetBaseException() is UnexpectedDevice && partner.Exception?.GetBaseException() is PairingRejected &&
+            tried.SequenceEqual([spare]), "device mismatch aborts both ends before sharing and never tries another port");
+    }
+}

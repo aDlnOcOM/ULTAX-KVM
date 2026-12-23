@@ -23,7 +23,7 @@
           <StackPanel Orientation="Horizontal" Margin="21,0,0,0">
             <Image Width="25" Source="{StaticResource Logo}"/>
             <TextBlock Margin="10,0,0,0" FontWeight="Bold" FontSize="16">ULTAX <Run Foreground="#BCC2CC" FontWeight="Medium">KVM</Run></TextBlock>
-            <TextBlock Margin="12,1,0,0" FontSize="12" Foreground="{StaticResource Muted}">v0.1.3-dev.1</TextBlock>
+            <TextBlock Margin="12,1,0,0" FontSize="12" Foreground="{StaticResource Muted}">v0.1.3-dev.2</TextBlock>
           </StackPanel>
         </DockPanel>
       </Border>
@@ -170,7 +170,7 @@
                     <TextBlock Style="{StaticResource Title}">Локальная сеть</TextBlock>
                   </DockPanel>
                   <DockPanel Grid.Row="2">
-                    <Button DockPanel.Dock="Right" Margin="6,0,-4,0" VerticalAlignment="Center" Style="{StaticResource Quiet}" Click="CopyIp" ToolTip="Скопировать IP-адрес" AutomationProperties.Name="Скопировать IP-адрес">
+                    <Button DockPanel.Dock="Right" Margin="6,0,-4,0" VerticalAlignment="Center" Style="{StaticResource Quiet}" Click="CopyIp" ToolTip="Скопировать адрес и порт" AutomationProperties.Name="Скопировать адрес и порт">
                       <Path Stroke="#C3CBD7" StrokeThickness="1.4" StrokeLineJoin="Round" Data="M4,4 H14 V15 H4 Z M1,11 H0 V0 H10 V1"/></Button>
                     <TextBlock Foreground="#C2C9D3" DockPanel.Dock="Left">IP-адрес</TextBlock>
                     <TextBlock x:Name="Ip" TextAlignment="Right" FontWeight="Medium"/>

@@ -22,11 +22,12 @@ public partial class MainWindow
     private string ReturnLabel => bindings.Return.Label;
     private string ModeShortcut => bindings.Show.Label;
     private static string ProfilePath => Path.ChangeExtension(SettingsFile, ".json");
-    private string ProfileName => book.Devices.GetValueOrDefault(selectedId)?.Label ?? "По умолчанию";
+    private LocationProfile? Selected => book.Items.GetValueOrDefault(selectedId);
+    private string ProfileName => Selected?.Label ?? "По умолчанию";
     private Settings Snapshot() => new(Speed: (int)Math.Round(speed * 100), Side: edge, Delay: edgeDelay,
         Guard: guardSize, From: zoneFrom, To: zoneTo, Exclusions: exclusions, Volume: volume, Resolution: resolution,
         VideoMbps: videoMbps, EdgeDisplay: edgePath, SecondDisplay: secondPath,
-        Clipboard: clipboardMode, MatchPointer: matchPointer, Bindings: bindings);
+        Clipboard: clipboardMode, MatchPointer: matchPointer, Bindings: bindings, OutputId: pinnedOutput);
 
     private void LoadProfiles()
     {
@@ -45,21 +46,22 @@ public partial class MainWindow
             unreadable = true;
             status = "Не удалось прочитать настройки. Файл оставлен без изменений.";
         }
-        SelectProfile(book.Last?.DeviceId ?? Guid.Empty);
-        if (book.Last is { Controller: false } last)
-        {
-            int index = last.InterfaceIndex(addresses);
-            if (index >= 0) selectedIp = index;
-            else status = "Прежний адрес приёма недоступен. Проверьте адрес перед подключением.";
-        }
+        SelectProfile(book.LastId);
     }
 
     private void SelectProfile(Guid id)
     {
-        if (!book.Devices.ContainsKey(id)) id = Guid.Empty;
-        selectedId = id;
-        destination = book.Devices.GetValueOrDefault(id)?.Address ?? "";
-        var opt = book.Devices.GetValueOrDefault(id)?.Options ?? book.Defaults;
+        selectedId = book.Items.ContainsKey(id) ? id : Guid.Empty;
+        var item = Selected;
+        destination = item?.Address ?? "";
+        int index = item?.InterfaceIndex(addresses) ?? -1;
+        selectedIp = index >= 0 ? index : 0;
+        if (item is { LocalAddress.Length: > 0 } && index < 0)
+            status = "Сетевой адрес профиля недоступен. Проверьте выбранный интерфейс.";
+        var opt = item?.Options ?? book.Defaults;
+        pinnedOutput = opt.OutputId;
+        device = SoundDevice.Resolve(devices, pinnedOutput);
+        deviceNotice = "";
         bindings = opt.Shortcuts;
         speed = opt.Speed / 100.0;
         edge = opt.Side;
@@ -83,14 +85,14 @@ public partial class MainWindow
     {
         if (unreadable) return false;
         try { book.Save(ProfilePath); return true; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return false; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException) { return false; }
     }
 
     private void SaveOptions()
     {
         var options = Snapshot();
         if (selectedId == Guid.Empty) book.Defaults = options;
-        else book.Devices[selectedId] = book.Devices[selectedId] with { Options = options };
+        else book.Items[selectedId] = book.Items[selectedId] with { Options = options };
         Footer.Text = Persist() ? "Настройки сохранены · " + ProfileName : "Настройки действуют только до выхода.";
     }
 
@@ -102,66 +104,6 @@ public partial class MainWindow
         AutomationProperties.SetName(box, title);
         row.Children.Add(box);
         return box;
-    }
-
-    private void RenderProfiles()
-    {
-        var active = book.Devices.GetValueOrDefault(selectedId);
-        var panel = Section("Текущий профиль  ·  " + ProfileName,
-            $"{Shortcut}    ·    Мышь {Math.Round(speed * 100)} %    ·    Переход {SideLabel(edge).ToLowerInvariant()}    ·    {edgeDelay} мс");
-        if (active != null)
-        {
-            var edit = Row(panel);
-            var alias = Field(edit, "Имя профиля", active.Label, 240, 48);
-            AddButton(edit, "Переименовать", () =>
-            {
-                var value = alias.Text.Trim();
-                if (value.Length is < 1 or > 48 || value.Any(char.IsControl))
-                {
-                    Footer.Text = "Введите имя профиля от 1 до 48 символов.";
-                    return;
-                }
-                book.Devices[selectedId] = active with { Label = value };
-                Switch(View.Profiles);
-                SaveOptions();
-            });
-        }
-        var options = Row(panel);
-        AddButton(options, "Экраны", () => Switch(View.Edges), true);
-        AddButton(options, "Управление", () => Switch(View.Options));
-        if (active != null && link == null)
-        {
-            AddButton(options, "По умолчанию", () => { SelectProfile(Guid.Empty); Switch(View.Profiles); });
-            AddButton(options, "Удалить", () =>
-            {
-                if (MessageBox.Show(this, "Удалить профиль «" + active.Label + "»?", "ULTAX KVM",
-                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-                book.Forget(selectedId);
-                SelectProfile(Guid.Empty);
-                Switch(View.Profiles);
-                Footer.Text = Persist() ? "Профиль удалён." : "Изменения действуют только до выхода.";
-            });
-        }
-        if (book.Devices.Count == 0)
-        {
-            var help = Section("Пока нет устройств",
-                "После первого подтверждённого подключения появится профиль второго ПК. Для новых устройств используются настройки по умолчанию.");
-            AddButton(Row(help), "Подключить ПК", () => Switch(View.Connection));
-        }
-        foreach (var (id, item) in book.Devices.OrderByDescending(pair => pair.Key == selectedId)
-            .ThenBy(pair => pair.Value.Label))
-        {
-            var saved = Section(item.Label + (id == selectedId ? "   ·   Выбран" : ""),
-                item.Host + "    ·    " + item.Address + "    ·    " + SideLabel(item.Options.Side) + "    ·    " +
-                item.Options.Shortcuts.Input.Label);
-            if (connecting != null) continue;
-            var actions = Row(saved);
-            if (id != selectedId)
-                AddButton(actions, "Выбрать профиль", () => { SelectProfile(id); Switch(View.Profiles); });
-            AddButton(actions, "Использовать адрес", () => { SelectProfile(id); Switch(View.Connection); });
-        }
-        Section("Сохранение на этом ПК",
-            "Профиль хранит имя, адрес, скорость мыши, горячие клавиши, направление обмена, монитор и правила перехода. Каждое подключение нужно подтвердить.");
     }
 
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint handle, out uint process);

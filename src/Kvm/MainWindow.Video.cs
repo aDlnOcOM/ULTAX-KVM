@@ -279,7 +279,7 @@ public partial class MainWindow
         {
             await Task.Run(async () =>
             {
-                using var stream = await Pairing.OpenVideo(pair, session.Controller, route, local, peer, ct);
+                using var stream = await Pairing.OpenVideo(pair, session.Controller, route, local, peer, ct, session: session);
                 if (session.Controller && display != null)
                     await VideoStream.Send(stream, display, route, () => Dispatcher.InvokeAsync(Ready), ct, targetRate, Report);
                 else if (!session.Controller) await VideoStream.Receive(stream, route, Present, ct, Mode);
@@ -292,7 +292,9 @@ public partial class MainWindow
             videoNotice = error switch
             {
                 VideoFailure e => e.Message,
-                SocketException or OperationCanceledException => "Видеоканал не отвечает. Проверьте TCP-порт 24832 на ПК B.",
+                ChannelPortError e => e.Message,
+                SocketException se => PortFailure(se, "видео"),
+                OperationCanceledException => "Видеоканал не отвечает. Проверьте порты в профиле.",
                 AuthenticationException => "Не удалось подтвердить видеосоединение.",
                 DllNotFoundException or EntryPointNotFoundException => "Проверьте файл UltaxVideo.dll.",
                 _ => "Видеоканал закрыт. Запустите показ повторно."

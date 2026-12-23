@@ -12,8 +12,6 @@ internal static partial class SelfTest
         Verify(old == new Settings(10, 125, Edge.Left, 350), "0.0.2 settings migration");
         var first = Guid.NewGuid();
         var next = Guid.NewGuid();
-        var config = new Profiles { Defaults = old };
-        config.Remember(first, "DEVICE", "192.168.0.5");
         var specific = new Settings(9, 80, Edge.Top, 50, 16, 25, 75, 6, "game.exe, studio.exe", 45, 720, 4, 7,
             "desktop-port-2", "desktop-port-3");
         Verify(System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"EdgeDisplay\":\"a\"}") is
@@ -34,52 +32,92 @@ internal static partial class SelfTest
             "reject out-of-range profile video settings");
         Verify(System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"Key\":8}")?.Volume == 70,
             "v0.0.3 profile has safe initial playback level");
-        config.Devices[first] = config.Devices[first] with { Options = specific, Label = "Ноутбук" };
-        config.Remember(first, "NEW-NAME", "192.168.0.28");
-        config.Remember(next, "NEW-NAME", "192.168.0.5");
-        Verify(config.Devices[first] == new Device("NEW-NAME", "Ноутбук", "192.168.0.28", specific) &&
-               config.Devices[next].Options == old, "independent profiles survive new names and addresses");
         string path = Path.Combine(Path.GetTempPath(), $"ultax-{Guid.NewGuid():N}.json");
+        var home = IPAddress.Parse("192.168.0.28");
+        var local = IPAddress.Parse("192.168.0.40");
+        var localId = Guid.NewGuid();
         try
         {
-            config.MinimizeToTray = true;
+            var previous = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                LocalId = localId, FormatVersion = 1, Defaults = old, MinimizeToTray = true,
+                Devices = new Dictionary<Guid, Device>
+                {
+                    [first] = new("DEVICE", "Ноутбук", home.ToString(), specific),
+                    [next] = new("WORK", "Работа", "192.168.0.5", old)
+                },
+                Last = new LastConnection(next, false, local.ToString(), Lan.Port)
+            });
+            File.WriteAllText(path, previous);
+            var config = Profiles.Load(path);
+            var firstId = config.Items.Single(p => p.Value.DeviceId == first).Key;
+            var nextId = config.LastId;
+            Verify(config.FormatVersion == 2 && firstId != first && nextId != next &&
+                config.Items[firstId].Options == specific && config.Items[nextId].DeviceId == next &&
+                !config.Items[nextId].Controller && config.Items[nextId].LocalAddress == local.ToString(),
+                "upgrade device settings and receiver role to independent profile IDs");
+            Verify(File.ReadAllText(path) == previous, "reading a legacy file makes no changes");
             config.Save(path);
             var read = Profiles.Load(path);
+            Verify(File.ReadAllText(path + ".v1.bak") == previous, "backup preserves the original settings byte for byte");
             Verify(read.MinimizeToTray && !new Profiles().MinimizeToTray, "minimize to tray is optional and persists");
-            Verify(read.LocalId == config.LocalId && read.Devices[first] == config.Devices[first] &&
-                read.Devices[next] == config.Devices[next], "profile persistence");
-            Verify(read.Last == null, "old profiles do not guess the most recent device");
-            var home = IPAddress.Parse("192.168.0.28");
-            var local = IPAddress.Parse("192.168.0.40");
-            config.Confirm(first, "NEW-NAME", new(home, Lan.Port), new(local, 50107), true);
+            Verify(read.LocalId == localId && read.Items[firstId] == config.Items[firstId] &&
+                read.Items[nextId] == config.Items[nextId], "profile persistence");
+            int backupPort = 24835;
+            var plan = new PortPlan(24830, "24835, 24836");
+            config.Confirm(firstId, first, "NEW-NAME", new(home, backupPort), new(local, 50107), true, plan);
             config.Save(path);
             read = Profiles.Load(path);
-            Verify(read.Last == new LastConnection(first, true, home.ToString(), Lan.Port) &&
-                read.Devices[first].Options == specific, "restore a confirmed controller destination with the correct settings");
+            Verify(read.LastId == firstId && read.Items[firstId] is { Controller: true, LastPort: 24835 } &&
+                read.Items[firstId].Options == specific && read.Hosts[first] == "NEW-NAME" &&
+                read.Items[firstId].Label == "Ноутбук", "restore controller endpoint after a machine rename");
             bool badPort = false;
-            try { config.Confirm(next, "WRONG", new(home, 50107), new(local, 50000), true); }
+            try { config.Confirm(nextId, next, "WRONG", new(home, 50107), new(local, 50000), true, plan); }
             catch (InvalidDataException) { badPort = true; }
-            Verify(badPort && read.Last == config.Last && config.Devices[next].Host == "NEW-NAME",
+            Verify(badPort && read.LastId == config.LastId && config.Hosts[next] == "WORK",
                 "reject an invalid endpoint without replacing the working destination");
-            config.Confirm(next, "WORK", new(home, 50107), new(local, Lan.Port), false);
+            config.Confirm(nextId, next, "WORK", new(home, 50107), new(local, Lan.Port), false, plan);
             config.Save(path);
             read = Profiles.Load(path);
-            Verify(read.Last == new LastConnection(next, false, local.ToString(), Lan.Port) &&
-                read.Last.InterfaceIndex([home, local]) == 1 && read.Last.InterfaceIndex([home]) == -1,
+            var listener = read.Items[nextId];
+            Verify(read.LastId == nextId && listener.LastPort == Lan.Port && !listener.Controller &&
+                listener.InterfaceIndex([home, local]) == 1 && listener.InterfaceIndex([home]) == -1,
                 "receiver stores its own interface and never the client's temporary port");
-            read.Forget(next);
-            Verify(read.Last == null && read.Devices.ContainsKey(first), "forgetting the last device clears only its reconnect information");
-            config.Last = new(Guid.NewGuid(), true, home.ToString(), Lan.Port);
+            var copyId = config.Add(config.Items[firstId] with { Label = "Дом",
+                Options = old with { OutputId = "headset", Clipboard = Share.Off }, Address = "10.1.1.4" });
+            config.Confirm(copyId, first, "LAPTOP", new(IPAddress.Parse("10.1.1.6"), Lan.Port), new(local, 50107), true, plan);
             config.Save(path);
-            Verify(Profiles.Load(path) is { Last: null, Devices.Count: 2 },
-                "a stale reconnect hint leaves the other profiles usable");
+            read = Profiles.Load(path);
+            Verify(read.Items[copyId].Address == "10.1.1.6" && read.Items[copyId].Options is { OutputId: "headset", Clipboard: Share.Off } &&
+                read.Items[copyId].LocalAddress == "" && read.Items[copyId].LastInterface == local.ToString() &&
+                read.Items[firstId].Options == specific && read.Items[firstId].Address == home.ToString(),
+                "one laptop keeps distinct pointer, clipboard, audio, address and hotkey settings after DHCP");
+            bool mismatch = false;
+            try { read.Confirm(copyId, next, "ANOTHER", new(home, Lan.Port), new(local, 50109), true, plan); }
+            catch (UnexpectedDevice) { mismatch = true; }
+            Verify(mismatch && read.LastId == copyId && read.Hosts[next] == "WORK", "same IP cannot silently rebind a saved profile");
+            read.Forget(copyId);
+            Verify(read.LastId == Guid.Empty && read.Items.ContainsKey(firstId) && read.Hosts.ContainsKey(first),
+                "forgetting one profile keeps the device available to another profile");
+            config.LastId = Guid.NewGuid();
+            config.Save(path);
+            Verify(Profiles.Load(path).LastId == Guid.Empty && Profiles.Load(path).Items.Count == 3,
+                "stale selection leaves the other profiles usable");
             config.Defaults = specific with { To = 27 };
             bool refused = false;
             try { config.Save(path); }
             catch (InvalidDataException) { refused = true; }
-            Verify(refused && Profiles.Load(path).Defaults == old, "invalid settings preserve previous revision");
+            Verify(refused && Profiles.Load(path).Defaults == old && File.ReadAllText(path + ".v1.bak") == previous,
+                "invalid settings preserve previous revision and original backup");
+            foreach (string malformed in new[] { "null", "{\"FormatVersion\":2}", "{\"FormatVersion\":3}", "{\"FormatVersion\":2,\"Items\":null}" })
+            {
+                File.WriteAllText(path, malformed);
+                try { Profiles.Load(path); throw new InvalidOperationException("Damaged preferences accepted"); }
+                catch (InvalidDataException) { }
+            }
+            Verify(true, "incomplete or unsupported preferences rejected");
         }
-        finally { File.Delete(path); }
+        finally { File.Delete(path); File.Delete(path + ".v1.bak"); }
         Verify(Settings.Excludes(specific.Exclusions, "GAME.EXE") && !Settings.Excludes(specific.Exclusions, "mygame.exe")
             && !Settings.ValidExclusions("a/b.exe"), "exact application exclusions");
         var route = new Crossing(Edge.Left, 750, 20921, 96, 20, 80);

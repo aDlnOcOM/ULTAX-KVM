@@ -82,7 +82,7 @@ public partial class MainWindow
         {
             await Task.Run(async () =>
             {
-                using var stream = await Pairing.OpenAudio(pair, session.Controller, route, local, peer, ct);
+                using var stream = await Pairing.OpenAudio(pair, session.Controller, route, local, peer, ct, session: session);
                 await audio.Run(stream, endpoint, follow, route.Local == AudioMode.Send, ct);
             }, ct);
         }
@@ -92,9 +92,10 @@ public partial class MainWindow
             audioNotice = error switch
             {
                 AudioFailure e => e.Message,
+                ChannelPortError e => e.Message,
                 AuthenticationException => "Не удалось проверить звуковое соединение.",
-                SocketException => "Не удалось подключить звук. Проверьте TCP-порт 24831 на принимающем управление ПК.",
-                TimeoutException or OperationCanceledException => "Звуковой канал не отвечает. Проверьте TCP-порт 24831.",
+                SocketException se => PortFailure(se, "звук"),
+                TimeoutException or OperationCanceledException => "Звуковой канал не отвечает. Проверьте порты в профиле.",
                 DllNotFoundException or EntryPointNotFoundException => "Проверьте файл UltaxAudio.dll в папке приложения.",
                 _ => "Звуковое соединение прервано. Включите его повторно."
             };
@@ -331,6 +332,7 @@ public partial class MainWindow
             {
                 pinnedOutput = pinned;
                 device = SoundDevice.Resolve(devices, pinned);
+                SaveOptions();
                 pickingDevice = false;
                 deviceNotice = "";
                 Switch(View.Sound);

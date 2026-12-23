@@ -32,6 +32,7 @@ internal sealed partial class Link
     {
         if (closed) return;
         video = route;
+        RenewEndpoint(ref videoEndpoint, route.Accepted);
         if (route.Accepted) videoLease = new();
         else deadlineVideo = Environment.TickCount64 + 90000;
         VideoChanged?.Invoke();
@@ -42,6 +43,7 @@ internal sealed partial class Link
         if (!video.Busy) return;
         var lease = videoLease;
         videoLease = null;
+        RenewEndpoint(ref videoEndpoint, false);
         video = default;
         lease?.Cancel();
         if (!closed) VideoChanged?.Invoke();
@@ -112,10 +114,10 @@ internal static partial class Pairing
     internal const int VideoPort = 24832;
 
     internal static Task<SslStream> OpenVideo(PairedConnection pair, bool controller, VideoRoute route,
-        IPAddress local, IPAddress peer, CancellationToken ct, int port = VideoPort, bool legacy = false)
+        IPAddress local, IPAddress peer, CancellationToken ct, int port = VideoPort, bool legacy = false, Link? session = null)
     {
         if (!pair.SupportsVideo || !route.Valid || !route.Accepted) throw new InvalidOperationException();
         return OpenMedia(pair, controller, local, peer, ct, port, legacy ? VideoProtocol : AdaptiveVideo,
-            route.Hello, f => f == route.Hello, legacy ? null : VideoProtocol);
+            route.Hello, f => f == route.Hello, legacy ? null : VideoProtocol, session);
     }
 }

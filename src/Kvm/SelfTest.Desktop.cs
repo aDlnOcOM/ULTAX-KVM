@@ -35,7 +35,7 @@ internal static partial class SelfTest
             prefs.Save(path);
             Verify(Profiles.Load(path).Defaults == prefs.Defaults, "explicit 200 ms, clipboard off and LAlt + Esc persist");
         }
-        finally { ClipboardFiles.Discard([path]); }
+        finally { ClipboardFiles.Discard([path, path + ".v0.bak"]); }
 
         var gate = new EdgeGate();
         var edge = new ScreenPoint(1920, 1080, 1919, 500);

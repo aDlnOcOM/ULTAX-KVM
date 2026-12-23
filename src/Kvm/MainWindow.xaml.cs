@@ -25,6 +25,10 @@ public partial class MainWindow : Window
     private int selectedIp;
     private string address => addresses.ElementAtOrDefault(selectedIp)?.ToString() ?? "Нет локальной сети";
     private string destination = "";
+    private IPEndPoint? controlEndpoint, localEndpoint;
+    private int CurrentPort => controlEndpoint?.Port ?? Selected?.Plan.Primary ?? Lan.Port;
+    private string LocalAddress => localEndpoint?.Address.ToString() ?? address;
+    private string LocalTarget => $"{LocalAddress}:{CurrentPort}";
     private string peerName = "", protocol = "", status = "";
     private string? code;
     private TaskCompletionSource<bool>? approval;
@@ -62,6 +66,7 @@ public partial class MainWindow : Window
         OtherMonitor.TabIndex = 11;
         addresses = preview ? [IPAddress.Parse("192.168.1.24")] : Lan.Addresses();
         if (!preview) LoadProfiles();
+        else unreadable = true; // Preview and UI checks never persist settings.
         LocalName.Text = preview ? "DESKTOP-A" : Environment.MachineName;
         Port.Text = Lan.Port.ToString();
         LeftMonitor.Number = 1;
@@ -86,6 +91,7 @@ public partial class MainWindow : Window
         check.Tick += (_,_) =>
         {
             RefreshTray();
+            RenderActivePorts();
             if (link != null && DesktopInput.UltaxDesktopReady() == 0) Cancel("Рабочий стол недоступен. Подключитесь заново.");
             if (DesktopInput.NeedsCleanup && DesktopInput.UltaxDesktopReady() != 0) new DesktopInput().Release();
         };
@@ -208,7 +214,7 @@ public partial class MainWindow : Window
     private void CopyIp(object sender, RoutedEventArgs e)
     {
         if (addresses.Length == 0) { Footer.Text = "Подключите ПК к локальной сети."; return; }
-        try { Clipboard.SetText(address); Footer.Text = "IP-адрес скопирован"; }
+        try { Clipboard.SetText(controlEndpoint?.ToString() ?? LocalTarget); Footer.Text = "Адрес и порт скопированы."; }
         catch (COMException) { Footer.Text = "Буфер обмена занят."; }
     }
 
@@ -245,7 +251,8 @@ public partial class MainWindow : Window
         ActionGlyph.Data = Geometry.Parse(connected || connecting != null ? "M2,8 H14 M9,3 L14,8 9,13" : "M8,2 V14 M2,8 H14");
         AutomationProperties.SetName(Action, ActionText.Text);
         AutomationProperties.SetName(OtherMonitor, ActionText.Text);
-        Ip.Text = address;
+        Ip.Text = LocalAddress;
+        Port.Text = CurrentPort.ToString();
         ShortcutText.Text = Shortcut;
         bool receiving = connected && !controller;
         UpdateDiagram(receiving);
@@ -255,7 +262,7 @@ public partial class MainWindow : Window
         ReturnKey.Text = quickSource != null ? ModeShortcut : presenting ? (receiving ? "F11" : "Tab") : receiving ? "Alt + F4" : ReturnLabel;
         ReturnAction.Text = quickSource != null ? (CheckingLayout ? "К проверке" : presenting || DisplayPending ? "К режиму KVM" : "Начать показ") :
             presenting ? (receiving ? "Полный экран в просмотре" : "Следующий элемент") :
-            receiving ? "Закрыть окно ULTAX KVM" : "Вернуть управление";
+            receiving ? "Скрыть в трей" : "Вернуть управление";
         RightMonitor.Number = connected ? 2 : 0;
         RightMonitor.InvalidateVisual();
         Wire.Linked = connected;
@@ -265,7 +272,7 @@ public partial class MainWindow : Window
             DisplayPending ? "Подготовка экрана" :
             connected ? (active ? "Удалённое управление" : "Соединение активно") :
             connecting != null ? "Подключение" : "Локальный режим";
-        var alias = book.Devices.GetValueOrDefault(selectedId)?.Label;
+        var alias = Selected?.Label;
         PeerName.Text = connected ? alias ?? peerName : "Второй компьютер";
         PeerName.ToolTip = connected ? peerName : null;
         PeerInfo.Text = connected ? (controller ? "Управляемый ПК" : "Управляющий ПК") :
@@ -280,6 +287,7 @@ public partial class MainWindow : Window
         soundMeter = null;
         soundStats = null;
         clipFeedback = null;
+        portInfo = null;
         if (next is View.Options or View.Edges) Footer.Text = "Профиль · " + ProfileName;
         selectedSide = selectedDelay = null;
         Body.Children.Clear();
@@ -360,6 +368,16 @@ public partial class MainWindow : Window
                 $"Для возврата в режим KVM нажмите {Shortcut}. Для разрыва соединения нажмите «Отключить»." : controller ?
                 "Этот компьютер управляет вторым ПК. Ввод передаётся только из активного окна управления." :
                 $"Вы разрешили этому ПК управление. Для немедленного отключения нажмите {Shortcut} или кнопку ниже.");
+            if (controlEndpoint != null)
+            {
+                box.Children.Add(Text($"Профиль {ProfileName}    ·    Этот ПК {LocalAddress}    ·    Управление {controlEndpoint}"));
+                string channel = link.MediaPorts == null ? "Старая версия на втором ПК. У звука и видео фиксированные порты." :
+                    "Звук и видео используют свободные порты профиля.";
+                var line = Text(channel);
+                box.Children.Add(line);
+                portInfo = line;
+                RenderActivePorts();
+            }
             var buttons = Row(box);
             if (link.Video.Busy || DisplayPending) AddButton(buttons, "К трансляции", () => Switch(View.Video), true);
             else if (controller) AddButton(buttons, "Управлять ПК", () => _ = StartControl(), true);
@@ -394,66 +412,90 @@ public partial class MainWindow : Window
             else
             {
                 var waiting = Section(status, controller || approval != null ? "Для завершения подключения нужны оба подтверждения." :
-                    $"На управляющем ПК введите адрес {address}. Ожидание подключения длится две минуты.");
+                    $"На управляющем ПК введите адрес {LocalTarget}. Ожидание подключения длится две минуты.");
                 var buttons = Row(waiting);
-                if (!controller && approval == null) AddButton(buttons,"Скопировать IP", () => CopyIp(this, new()));
+                if (!controller && approval == null) AddButton(buttons,"Скопировать адрес", () => CopyIp(this, new()));
                 AddButton(buttons,"Отменить", () => Cancel("Подключение отменено."));
             }
             return;
         }
-        var connect = Section("Управлять вторым ПК", "Сначала включите приём на втором компьютере. Затем укажите его локальный IPv4-адрес.");
+        var connect = Section("Управлять вторым ПК", $"Профиль «{ProfileName}». Введите IPv4 второго ПК или адрес с портом. Основной порт {CurrentPort}.");
+        if (Selected != null)
+        {
+            var selection = Row(connect);
+            AddButton(selection, "Другой профиль", () => Switch(View.Profiles));
+            AddButton(selection, "Новый ПК", () => { SelectProfile(Guid.Empty); status = ""; Switch(View.Connection); });
+        }
         var row = Row(connect);
-        var field = new TextBox {Text = destination, Tag = "IP-адрес второго ПК", MaxLength = 15, Width = 229, Margin = new(0,0,12,0), ToolTip = "Например, 192.168.1.21"};
+        var field = new TextBox {Text = destination, Tag = "IP-адрес второго ПК", MaxLength = 21, Width = 229, Margin = new(0,0,12,0), ToolTip = "Например, 192.168.1.21:24830"};
         AutomationProperties.SetName(field,"IP-адрес второго ПК");
         field.TextChanged += (_,_) => destination = field.Text;
         row.Children.Add(field);
         void Dial()
         {
             string value = field.Text.Trim();
-            if (!IPAddress.TryParse(value, out var ip) || !Lan.Private(ip) || ip.ToString() != value || addresses.Contains(ip))
+            var target = PortPlan.ParseDestination(value, CurrentPort);
+            if (target == null || addresses.Contains(target.Address))
             {
-                Footer.Text = "Введите IPv4-адрес другого ПК в локальной сети.";
+                Footer.Text = "Проверьте локальный IPv4 второго ПК и порт от 1024 до 65535.";
                 field.Focus();
                 field.SelectAll();
                 return;
             }
-            _ = Connect(ip, true);
+            _ = Connect(target.Address, true, value.Contains(':') ? target.Port : 0);
         }
-        var reconnect = book.Last is { Controller: true } last && last.DeviceId == selectedId &&
-            last.Address == destination;
-        var dial = AddButton(row, reconnect ? "Подключиться снова" : "Подключиться", Dial, true);
-        field.TextChanged += (_,_) => dial.Content = book.Last is { Controller: true } saved &&
-            saved.DeviceId == selectedId && saved.Address == field.Text ? "Подключиться снова" : "Подключиться";
+        bool Reconnect() => selectedId != Guid.Empty && book.LastId == selectedId &&
+            Selected is { Controller: true } saved && saved.Address == field.Text;
+        var dial = AddButton(row, Reconnect() ? "Подключиться снова" : "Подключиться", Dial, true);
+        field.TextChanged += (_,_) => dial.Content = Reconnect() ? "Подключиться снова" : "Подключиться";
         field.KeyDown += (_,e) => { if (e.Key == Key.Enter) { e.Handled = true; Dial(); } };
         var client = Section("Принимать управление", addresses.Length == 0
             ? "Локальный IPv4-адрес не найден. Проверьте сеть Windows и нажмите «Обновить адреса»."
             : "Выберите адрес этого ПК и включите приём. Подключение потребует вашего подтверждения.");
         var second = Row(client);
-        var addr = Text(address, "Title");
+        bool pinned = Selected is { LocalAddress.Length: > 0 };
+        bool unavailable = pinned && Selected!.InterfaceIndex(addresses) < 0;
+        var addr = Text(unavailable ? "Адрес недоступен" : address, "Title");
         addr.Width = 190;
         second.Children.Add(addr);
-        var resume = book.Last is { Controller: false } listener && listener.DeviceId == selectedId && listener.Address == address;
+        var resume = Selected is { Controller: false } listener && book.LastId == selectedId && listener.InterfaceIndex(addresses) == selectedIp;
         AddButton(second, resume ? "Возобновить приём" : "Принимать управление",
-            () => _ = Connect(addresses[selectedIp], false), resume).IsEnabled = addresses.Length != 0;
-        if (addresses.Length > 1) AddButton(second,"Другой IP", () => { selectedIp = (selectedIp + 1) % addresses.Length; Switch(View.Connection); });
+            () => _ = Connect(addresses[selectedIp], false), resume).IsEnabled = addresses.Length != 0 && !unavailable;
+        if (pinned) AddButton(second, "Изменить сеть", () => { Switch(View.Profiles); EditLocation(selectedId, Selected!); });
+        else if (addresses.Length > 1) AddButton(second,"Другой IP", () => { selectedIp = (selectedIp + 1) % addresses.Length; Switch(View.Connection); });
         var refresh = Row(client);
         AddButton(refresh,"Обновить адреса", () =>
         {
             var previous = address;
             addresses = Lan.Addresses();
             int index = Array.FindIndex(addresses, ip => ip.ToString() == previous);
-            selectedIp = index >= 0 ? index : Math.Max(0, book.Last?.InterfaceIndex(addresses) ?? -1);
+            selectedIp = index >= 0 && !pinned ? index : Math.Max(0, Selected?.InterfaceIndex(addresses) ?? -1);
             Switch(View.Connection);
         });
-        if (addresses.Length != 0) AddButton(refresh,"Скопировать IP", () => CopyIp(this,new()));
+        if (addresses.Length != 0 && !unavailable) AddButton(refresh,"Скопировать адрес", () => CopyIp(this,new()));
         var info = Text("После отключения разрешение сбрасывается. Новое соединение потребует повторной сверки кода.");
         info.Margin = new(2,3,0,0);
         Body.Children.Add(info);
     }
 
-    private async Task Connect(IPAddress ip, bool initiating)
+    private async Task Connect(IPAddress ip, bool initiating, int explicitPort = 0)
     {
         if (connecting != null || link != null) return;
+        var profile = Selected;
+        var plan = profile?.Plan ?? new PortPlan();
+        int preferred = explicitPort != 0 ? explicitPort : profile?.LastPort ?? 0;
+        if (explicitPort != 0 && !plan.Candidates(plan.Primary).Contains(explicitPort))
+            plan = plan with { Primary = explicitPort };
+        IPAddress? local = null;
+        if (initiating && profile is { LocalAddress.Length: > 0 })
+        {
+            local = IPAddress.Parse(profile.LocalAddress);
+            if (!addresses.Contains(local))
+            {
+                Footer.Text = "Адрес этого ПК недоступен. Измените сетевой интерфейс в профиле.";
+                return;
+            }
+        }
         controller = initiating;
         using var attempt = new CancellationTokenSource();
         connecting = attempt;
@@ -463,10 +505,15 @@ public partial class MainWindow : Window
         string result = "Соединение закрыто.";
         try
         {
-            attempt.CancelAfter(TimeSpan.FromSeconds(initiating ? 12 : 120));
-            using var socket = await Lan.Open(ip, initiating, ct);
-            attempt.CancelAfter(TimeSpan.FromSeconds(70));
-            using var pair = await Task.Run(() => Pairing.Authenticate(socket, initiating, book.LocalId, async fingerprint =>
+            var selection = selectedId;
+            void Progress(IPEndPoint endpoint) => Dispatcher.InvokeAsync(() =>
+            {
+                if (attempt != connecting || approval != null || link != null) return;
+                controlEndpoint = endpoint;
+                status = initiating ? $"Подключение к {endpoint}…" : $"Ожидание на {endpoint}";
+                Switch(View.Connection);
+            });
+            async Task<bool> Confirm(string fingerprint)
             {
                 var decision = await Dispatcher.InvokeAsync(() =>
                 {
@@ -479,26 +526,28 @@ public partial class MainWindow : Window
                     return approval.Task;
                 });
                 return await decision;
-            }, ct), ct);
-            using var stream = pair.Stream;
+            }
+            using var connected = await Task.Run(() => Lan.Establish(ip, initiating, local, plan, preferred,
+                book.LocalId, profile?.DeviceId ?? Guid.Empty, Confirm, Progress, ct), ct);
+            var pair = connected.Pair;
+            var stream = pair.Stream;
             ct.ThrowIfCancellationRequested();
-            attempt.CancelAfter(Timeout.InfiniteTimeSpan);
             code = null;
             approval = null;
             status = "";
             peerName = pair.Name;
             protocol = stream.SslProtocol == SslProtocols.Tls13 ? "TLS 1.3" : "TLS 1.2";
-            book.Confirm(pair.Device, peerName, (IPEndPoint)socket.Client.RemoteEndPoint!,
-                (IPEndPoint)socket.Client.LocalEndPoint!, initiating);
-            SelectProfile(pair.Device);
+            localEndpoint = connected.Local;
+            controlEndpoint = initiating ? connected.Remote : connected.Local;
+            var key = book.Confirm(selection, pair.Device, peerName, connected.Remote, connected.Local, initiating, plan);
+            SelectProfile(key);
             if (!Persist()) status = "Профиль действует только до выхода.";
             using var session = new Link(initiating, new DesktopInput(), NativeClip.GetClipboardSequenceNumber,
-                pair.SupportsEdgeMap, pair.SupportsPairs, pair.SupportsV8) { Trace = handoffs };
+                pair.SupportsEdgeMap, pair.SupportsPairs, pair.SupportsV8)
+                { Trace = handoffs, ControlPort = controlEndpoint.Port, MediaPorts = pair.SupportsPorts ? plan : null };
             link = session;
-            ConnectSound(session, pair, ((IPEndPoint)socket.Client.LocalEndPoint!).Address,
-                ((IPEndPoint)socket.Client.RemoteEndPoint!).Address);
-            ConnectVideo(session, pair, ((IPEndPoint)socket.Client.LocalEndPoint!).Address,
-                ((IPEndPoint)socket.Client.RemoteEndPoint!).Address);
+            ConnectSound(session, pair, connected.Local.Address, connected.Remote.Address);
+            ConnectVideo(session, pair, connected.Local.Address, connected.Remote.Address);
             ConnectClipboard(session);
             ConnectEdges(session);
             session.Changed += on => Dispatcher.InvokeAsync(() =>
@@ -519,10 +568,10 @@ public partial class MainWindow : Window
         {
             result = e switch
             {
+                UnexpectedDevice => "По этому адресу ответил другой ПК. Проверьте профиль или выберите «Новый ПК».",
                 PairingRejected => "Соединение отклонено.",
                 OperationCanceledException or TimeoutException => "Время ожидания истекло. Проверьте соединение.",
-                SocketException se when se.SocketErrorCode == SocketError.AddressAlreadyInUse => "Порт уже занят. Закройте второй экземпляр.",
-                SocketException => "Нет подключения. Проверьте IP-адрес и приём на втором ПК.",
+                SocketException se => PortFailure(se, "управление"),
                 AuthenticationException or System.Security.Cryptography.CryptographicException => "Не удалось установить защищённое соединение.",
                 InvalidDataException => "Несовместимая версия протокола.",
                 IOException or ObjectDisposedException => "Соединение прервано. Ввод на этом ПК.",
@@ -540,6 +589,7 @@ public partial class MainWindow : Window
         parkedCursor.Clear();
         var old = connecting;
         connecting = null;
+        controlEndpoint = localEndpoint = null;
         var session = link;
         link = null;
         ClearVideo();
@@ -648,7 +698,13 @@ public partial class MainWindow : Window
 
     internal void PreviewPage(int page)
     {
-        if (page >= 31)
+        if (page is 43 or 44)
+        {
+            PreviewPage(12);
+            var profile = Selected!;
+            EditLocation(selectedId, profile with { Controller = page == 43, LocalAddress = address });
+        }
+        else if (page >= 31)
         {
             PreviewEdgeMap(page);
         }
@@ -670,10 +726,10 @@ public partial class MainWindow : Window
         else if (page == 11 || page == 12 || page == 13)
         {
             var device = Guid.NewGuid();
-            book.Remember(device, "LAPTOP-B", "192.168.1.21");
-            book.Devices[device] = book.Devices[device] with { Label = "Рабочий ноутбук", Options = new(Side: Edge.Right) };
-            book.Remember(Guid.NewGuid(), "STUDIO-PC", "192.168.1.28");
-            SelectProfile(device);
+            book.Hosts[device] = "LAPTOP-B";
+            var key = book.Add(new("Дом", new(Side: Edge.Right), "192.168.1.21", DeviceId: device));
+            book.Add(new("Работа", new(Side: Edge.Left), "192.168.1.28", DeviceId: device));
+            SelectProfile(key);
             if (page != 12)
             {
                 link = new Link(true, new DesktopInput());

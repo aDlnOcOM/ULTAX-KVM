@@ -7,7 +7,7 @@ namespace Ultax;
 internal sealed record Settings(int Key = 8, int Speed = 100, Edge Side = Edge.Off, int Delay = 0,
     int Guard = 32, int From = 0, int To = 100, int Modifiers = 3, string Exclusions = "", int Volume = 70,
     int Resolution = 1080, int VideoMbps = 8, int ModeKey = 0, string EdgeDisplay = "", string SecondDisplay = "",
-    Share Clipboard = Share.Both, bool MatchPointer = true, KeyBindings? Bindings = null)
+    Share Clipboard = Share.Both, bool MatchPointer = true, KeyBindings? Bindings = null, string? OutputId = null)
 {
     internal static int ResolveModeKey(int key, int mode) => mode != 0 ? mode : key == 9 ? 10 : 9;
 
@@ -15,6 +15,7 @@ internal sealed record Settings(int Key = 8, int Speed = 100, Edge Side = Edge.O
 
     internal bool Valid => Key is >= 6 and <= 10 && Speed is >= 25 and <= 200 && Enum.IsDefined(Side) &&
         Crossing.ValidDelay(Delay) && Enum.IsDefined(Clipboard) && Crossing.ValidZone(Guard, From, To) && Modifiers is 3 or 5 or 6 &&
+        (OutputId == null || OutputId.Length is > 0 and <= 1024 && !OutputId.Any(char.IsControl)) &&
         Shortcuts.Valid && ValidExclusions(Exclusions) && Volume is >= 0 and <= 100 && Resolution is 720 or 1080 &&
         VideoMbps is 0 or 4 or 8 or 16 && (ModeKey == 0 || ModeKey is >= 6 and <= 10 && ModeKey != Key) &&
         EdgeDisplay is { Length: <= 127 } && !EdgeDisplay.Any(char.IsControl) &&
@@ -50,84 +51,166 @@ internal sealed record Device(string Host, string Label, string Address, Setting
         Options is { Valid: true };
 }
 
-// Address is the server endpoint, including when this computer was the server.
-internal sealed record LastConnection(Guid DeviceId, bool Controller, string Address, int Port)
-{
-    internal bool ValidFor(Dictionary<Guid, Device> devices) =>
-        devices.TryGetValue(DeviceId, out var device) && Port == Lan.Port &&
-        IPAddress.TryParse(Address, out var ip) && Lan.Private(ip) && ip.ToString() == Address &&
-        (!Controller || Address == device.Address);
+// Device and LastConnection are on-disk records from formats 0 and 1.
+internal sealed record LastConnection(Guid DeviceId, bool Controller, string Address, int Port);
 
-    internal int InterfaceIndex(IPAddress[] addresses) => Controller ? -1 :
-        Array.FindIndex(addresses, ip => ip.ToString() == Address);
+internal sealed record LocationProfile(string Label, Settings Options, string Address, bool Controller = true,
+    Guid DeviceId = default, string LocalAddress = "", PortPlan? Ports = null, int LastPort = 0,
+    string LastInterface = "")
+{
+    internal PortPlan Plan => Ports ?? new PortPlan();
+    internal bool Valid => Label is { Length: > 0 and <= 63 } && !string.IsNullOrWhiteSpace(Label) &&
+        !Label.Any(char.IsControl) && Options is { Valid: true } &&
+        (Address == "" || PortPlan.Private(Address)) && (LocalAddress == "" || PortPlan.Private(LocalAddress)) &&
+        (LastInterface == "" || PortPlan.Private(LastInterface)) &&
+        Plan.TryReserves(out _) && (LastPort == 0 || Plan.Candidates(Plan.Primary).Contains(LastPort));
+
+    internal int InterfaceIndex(IPAddress[] addresses) =>
+        Array.FindIndex(addresses, ip => ip.ToString() == (LocalAddress.Length == 0 ? LastInterface : LocalAddress));
 }
 
-// IDs match preferences only. Every connection still requires interactive pairing.
+internal sealed class UnexpectedDevice : Exception;
+
+// Installation IDs select settings. They never authorize a connection.
 internal sealed class Profiles
 {
     public Guid LocalId { get; init; } = Guid.NewGuid();
-    public int FormatVersion { get; set; }
+    public int FormatVersion { get; init; } = 2;
     public Settings Defaults { get; set; } = new();
-    public LastConnection? Last { get; set; }
+    public Guid LastId { get; set; }
     public bool MinimizeToTray { get; set; }
-    public Dictionary<Guid, Device> Devices { get; init; } = new();
+    public Dictionary<Guid, string> Hosts { get; init; } = [];
+    public Dictionary<Guid, LocationProfile> Items { get; init; } = [];
+    private int? migratedFrom;
     private static readonly JsonSerializerOptions Format = new() { WriteIndented = true };
 
-    internal void Confirm(Guid id, string name, IPEndPoint remote, IPEndPoint local, bool controller)
+    private sealed class Legacy
+    {
+        public Guid LocalId { get; init; } = Guid.NewGuid();
+        public Settings Defaults { get; init; } = new();
+        public bool MinimizeToTray { get; init; }
+        public LastConnection? Last { get; init; }
+        public Dictionary<Guid, Device> Devices { get; init; } = [];
+    }
+
+    internal Guid Add(LocationProfile profile)
+    {
+        if (!profile.Valid || profile.DeviceId != Guid.Empty && !Hosts.ContainsKey(profile.DeviceId))
+            throw new InvalidDataException("Invalid profile.");
+        var id = Guid.NewGuid();
+        Items.Add(id, profile);
+        return id;
+    }
+
+    internal Guid Confirm(Guid selection, Guid device, string host, IPEndPoint remote, IPEndPoint local,
+        bool controller, PortPlan ports)
     {
         var server = controller ? remote : local;
-        if (server.Port != Lan.Port || !Lan.Private(server.Address)) throw new InvalidDataException("Invalid server.");
-        Remember(id, name, remote.Address.ToString());
-        Last = new(id, controller, server.Address.ToString(), server.Port);
+        if (device == Guid.Empty || device == LocalId || !Lan.Private(server.Address) ||
+            !Lan.Private(remote.Address) || !ValidHost(host) || !ports.TryReserves(out _) ||
+            !ports.Candidates(ports.Primary).Contains(server.Port)) throw new InvalidDataException("Invalid connection.");
+        if (selection != Guid.Empty && !Items.ContainsKey(selection)) throw new InvalidDataException("Unknown profile.");
+        if (selection == Guid.Empty)
+        {
+            var matches = Items.Where(p => p.Value.DeviceId == device && p.Value.Controller == controller).ToArray();
+            if (matches.Length == 1) selection = matches[0].Key;
+        }
+        var profile = Items.GetValueOrDefault(selection) ?? new LocationProfile(host, Defaults, "");
+        if (profile.DeviceId != Guid.Empty && profile.DeviceId != device) throw new UnexpectedDevice();
+        var next = profile with
+        {
+            DeviceId = device, Controller = controller, Address = remote.Address.ToString(),
+            LastInterface = local.Address.ToString(),
+            Ports = ports, LastPort = server.Port
+        };
+        if (!next.Valid) throw new InvalidDataException("Invalid profile.");
+        Hosts[device] = host;
+        if (selection == Guid.Empty) selection = Add(next);
+        else Items[selection] = next;
+        return LastId = selection;
     }
 
     internal void Forget(Guid id)
     {
-        Devices.Remove(id);
-        if (Last?.DeviceId == id) Last = null;
+        if (!Items.Remove(id, out var removed)) return;
+        if (LastId == id) LastId = Guid.Empty;
+        if (Items.Values.All(p => p.DeviceId != removed.DeviceId)) Hosts.Remove(removed.DeviceId);
     }
 
-    internal void Remember(Guid id, string name, string address)
-    {
-        var previous = Devices.GetValueOrDefault(id);
-        var record = new Device(name, previous?.Label ?? name, address, previous?.Options ?? Defaults);
-        if (id == Guid.Empty || id == LocalId || !record.Valid) throw new InvalidDataException("Invalid profile.");
-        Devices[id] = record;
-    }
+    private static bool ValidHost(string host) => host is { Length: > 0 and <= 63 } && !host.Any(char.IsControl);
 
     private void Validate()
     {
-        if (LocalId == Guid.Empty || Defaults is not { Valid: true } || Devices == null ||
-            Devices.Any(p => p.Key == Guid.Empty || p.Key == LocalId || p.Value is not { Valid: true }))
+        if (FormatVersion != 2 || LocalId == Guid.Empty || Defaults is not { Valid: true } ||
+            Hosts == null || Items == null ||
+            Hosts.Any(p => p.Key == Guid.Empty || p.Key == LocalId || !ValidHost(p.Value)) ||
+            Items.Any(p => p.Key == Guid.Empty || p.Value is not { Valid: true } ||
+                p.Value.DeviceId != Guid.Empty && !Hosts.ContainsKey(p.Value.DeviceId)))
             throw new InvalidDataException("Invalid preferences.");
+        if (!Items.ContainsKey(LastId)) LastId = Guid.Empty;
+    }
+
+    private static Profiles Upgrade(Legacy legacy, int version)
+    {
+        Settings Migrate(Settings value) => version == 0 && value.Delay == 200 ? value with { Delay = 0 } : value;
+        if (legacy.Defaults is not { Valid: true } || legacy.Devices == null) throw new InvalidDataException();
+        var result = new Profiles { LocalId = legacy.LocalId, Defaults = Migrate(legacy.Defaults),
+            MinimizeToTray = legacy.MinimizeToTray, migratedFrom = version };
+        foreach (var (device, entry) in legacy.Devices)
+        {
+            if (entry is not { Valid: true }) throw new InvalidDataException();
+            var last = legacy.Last;
+            bool known = last != null && last.DeviceId == device && last.Port == Lan.Port &&
+                PortPlan.Private(last.Address) && (!last.Controller || last.Address == entry.Address);
+            bool receiving = known && !last!.Controller;
+            result.Hosts.Add(device, entry.Host);
+            var id = result.Add(new(entry.Label, Migrate(entry.Options), entry.Address, !receiving, device,
+                receiving ? last!.Address : "", LastPort: known ? Lan.Port : 0));
+            if (known) result.LastId = id;
+        }
+        return result;
     }
 
     internal static Profiles Load(string path)
     {
         if (!File.Exists(path)) return new();
-        var result = JsonSerializer.Deserialize<Profiles>(File.ReadAllText(path)) ?? throw new InvalidDataException();
-        result.Validate();
-        if (result.Last?.ValidFor(result.Devices) == false) result.Last = null;
-        if (result.FormatVersion == 0)
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+        int version = 0;
+        if (root.TryGetProperty(nameof(FormatVersion), out var value) &&
+            (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out version))) throw new InvalidDataException();
+        var result = version switch
         {
-            // 0.1.1 stored the previous default even when the user never picked a delay.
-            static Settings Upgrade(Settings s) => s.Delay == 200 ? s with { Delay = 0 } : s;
-            result.Defaults = Upgrade(result.Defaults);
-            foreach (var (id, device) in result.Devices.ToArray())
-                result.Devices[id] = device with { Options = Upgrade(device.Options) };
-            result.FormatVersion = 1;
-        }
-        else if (result.FormatVersion != 1) throw new InvalidDataException("Unknown profile version.");
+            0 or 1 when root.TryGetProperty(nameof(Defaults), out _) || root.TryGetProperty("Devices", out _) =>
+                Upgrade(root.Deserialize<Legacy>() ?? throw new InvalidDataException(), version),
+            2 when root.TryGetProperty(nameof(LocalId), out _) && root.TryGetProperty(nameof(Items), out _) &&
+                root.TryGetProperty(nameof(Hosts), out _) => root.Deserialize<Profiles>() ?? throw new InvalidDataException(),
+            _ => throw new InvalidDataException("Unknown or incomplete profile version.")
+        };
+        result.Validate();
         return result;
     }
 
     internal void Save(string path)
     {
         Validate();
-        FormatVersion = 1;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string temp = path + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(this, Format));
-        File.Move(temp, path, true);
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            string data = JsonSerializer.Serialize(this, Format);
+            File.WriteAllText(temp, data);
+            if (JsonSerializer.Serialize(Load(temp), Format) != data) throw new InvalidDataException("Profile verification failed.");
+            if (File.Exists(path))
+            {
+                string? backup = migratedFrom is int version ? path + $".v{version}.bak" : null;
+                if (backup != null && File.Exists(backup)) backup += "." + Guid.NewGuid().ToString("N");
+                File.Replace(temp, path, backup);
+            }
+            else File.Move(temp, path);
+            migratedFrom = null;
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 }

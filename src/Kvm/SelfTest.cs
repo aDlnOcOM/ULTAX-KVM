@@ -147,7 +147,8 @@ internal static partial class SelfTest
         Verify(leftPair.SupportsVideo == (version >= 5) && rightPair.SupportsVideo == (version >= 5) &&
             leftPair.SupportsEdgeMap == (version >= 6) && rightPair.SupportsEdgeMap == (version >= 6) &&
             leftPair.SupportsPairs == (version >= 7) && rightPair.SupportsPairs == (version >= 7) &&
-            leftPair.SupportsV8 == (version >= 8) && rightPair.SupportsV8 == (version >= 8),
+            leftPair.SupportsV8 == (version >= 8) && rightPair.SupportsV8 == (version >= 8) &&
+            leftPair.SupportsPorts == (version >= 9) && rightPair.SupportsPorts == (version >= 9),
             $"control protocol {version} negotiated video and edge capabilities");
         if (version == 4) return;
         Verify(left.Result.Device == rightId && right.Result.Device == leftId, "paired device IDs");
@@ -240,6 +241,7 @@ internal static partial class SelfTest
     internal static async Task Run()
     {
         CheckProfiles();
+        await CheckPorts();
         CheckAudio();
         await CheckVideo();
         CheckCodecs();
