@@ -6,6 +6,7 @@
 #include <shlobj.h>
 #include <cstring>
 #include <cwchar>
+#include <initializer_list>
 
 namespace {
 constexpr int max_units = 65536;
@@ -34,14 +35,91 @@ struct Buffer {
 bool protected_text() {
     // Respect exclusion markers even when a source offers a plain-text fallback.
     constexpr const wchar_t* names[] = {
-        L"ExcludeClipboardContentFromMonitorProcessing", L"CanIncludeInClipboardHistory",
-        L"CanUploadToCloudClipboard", L"Clipboard Viewer Ignore", L"DisableClipboardHistory"
+        L"ExcludeClipboardContentFromMonitorProcessing", L"Clipboard Viewer Ignore", L"DisableClipboardHistory"
     };
     for (auto name : names) {
         const auto format = RegisterClipboardFormatW(name);
         if (!format || IsClipboardFormatAvailable(format)) return true;
     }
+    // Windows defines these two formats as DWORD switches. Only an explicit
+    // value of 1 permits a copy. An unavailable or malformed switch blocks it.
+    for (auto name : {L"CanIncludeInClipboardHistory", L"CanUploadToCloudClipboard"}) {
+        const auto format = RegisterClipboardFormatW(name);
+        if (!format) return true;
+        if (!IsClipboardFormatAvailable(format)) continue;
+        HANDLE h = GetClipboardData(format);
+        if (!h || GlobalSize(h) < sizeof(DWORD)) return true;
+        auto data = GlobalLock(h);
+        if (!data) return true;
+        DWORD value{};
+        std::memcpy(&value, data, sizeof(value));
+        GlobalUnlock(h);
+        if (value != 1) return true;
+    }
     return false;
+}
+
+template<class Char>
+bool web_link(const Char* text, int count) {
+    if (count <= 7) return false;
+    constexpr char scheme[] = "http";
+    for (int i = 0; i < 4; ++i)
+        if (text[i] != scheme[i] && text[i] != scheme[i] - 32) return false;
+    const int colon = text[4] == 's' || text[4] == 'S' ? 5 : 4;
+    if (count <= colon + 3 || text[colon] != ':' || text[colon + 1] != '/' || text[colon + 2] != '/') return false;
+    const auto first = text[colon + 3];
+    if (first == '/' || first == '?' || first == '#') return false;
+    for (int i = colon + 3; i < count; ++i) {
+        const auto c = static_cast<unsigned>(text[i]);
+        if (c <= 32 || c == 127 || c == '\\') return false;
+    }
+    return true;
+}
+
+// The caller already owns the clipboard. A null destination only probes
+// priority when a browser also advertises a preview image.
+int read_string(UINT format, bool ansi, bool link_only, wchar_t* dest, int* length) {
+    if (!format || !IsClipboardFormatAvailable(format)) return unsupported;
+    HANDLE h = GetClipboardData(format);
+    if (!h) return unsupported;
+    const SIZE_T units = GlobalSize(h) / (ansi ? sizeof(char) : sizeof(wchar_t));
+    if (!units) return unsupported;
+    const SIZE_T limit = units > max_units + 1 ? max_units + 1 : units;
+    const auto data = GlobalLock(h);
+    if (!data) return failed;
+    int result = unsupported;
+    if (ansi) {
+        const auto* src = static_cast<const char*>(data);
+        const auto* end = static_cast<const char*>(std::memchr(src, 0, limit));
+        if (!end) result = size_limit;
+        else if (web_link(src, static_cast<int>(end - src))) {
+            *length = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, src, static_cast<int>(end - src),
+                                          dest, dest ? max_units : 0);
+            if (*length > 0) result = ok;
+        }
+    } else {
+        const auto* src = static_cast<const wchar_t*>(data);
+        const auto* end = std::wmemchr(src, L'\0', limit);
+        if (!end) result = size_limit;
+        else if (end != src && (!link_only || web_link(src, static_cast<int>(end - src)))) {
+            *length = static_cast<int>(end - src);
+            if (dest) std::memcpy(dest, src, sizeof(wchar_t) * *length);
+            result = ok;
+        }
+    }
+    GlobalUnlock(h);
+    return result;
+}
+
+int read_text(wchar_t* dest, int* length) {
+    // CFSTR_INETURLW / CFSTR_INETURLA contain the address even when the
+    // accompanying plain text is only the page title. Do not open the URL.
+    int status = read_string(RegisterClipboardFormatW(L"UniformResourceLocatorW"), false, true, dest, length);
+    if (status == unsupported)
+        status = read_string(RegisterClipboardFormatW(L"UniformResourceLocator"), true, true, dest, length);
+    if (status == unsupported)
+        status = read_string(CF_UNICODETEXT, false, !dest, dest, length);
+    return status;
 }
 }
 
@@ -52,22 +130,9 @@ API UltaxReadText(HWND window, DWORD expected, wchar_t* dest, int capacity, int*
     if (!guard.open) return busy;
     if (!expected || expected != GetClipboardSequenceNumber()) return stale;
     if (protected_text()) return excluded;
-    if (IsClipboardFormatAvailable(CF_HDROP) || !IsClipboardFormatAvailable(CF_UNICODETEXT))
-        return unsupported;
-    HANDLE h = GetClipboardData(CF_UNICODETEXT);
-    if (!h) return unsupported;
-    const SIZE_T units = GlobalSize(h) / sizeof(wchar_t);
-    if (!units) return unsupported;
-    const auto* src = static_cast<const wchar_t*>(GlobalLock(h));
-    if (!src) return failed;
-    const auto* end = std::wmemchr(src, L'\0', units > max_units + 1 ? max_units + 1 : units);
-    int count = end ? static_cast<int>(end - src) : 0;
-    if (count) std::memcpy(dest, src, sizeof(wchar_t) * count);
-    GlobalUnlock(h);
-    if (expected != GetClipboardSequenceNumber()) return stale;
-    if (!count) return end ? unsupported : size_limit;
-    *length = count;
-    return ok;
+    if (IsClipboardFormatAvailable(CF_HDROP)) return unsupported;
+    const int status = read_text(dest, length);
+    return expected == GetClipboardSequenceNumber() ? status : stale;
 }
 
 API UltaxWriteText(HWND window, DWORD expected, const wchar_t* text, int count) {
@@ -96,7 +161,14 @@ API UltaxReadBinary(HWND window, DWORD expected, BYTE* dest, int capacity, int* 
     if (!expected || expected != GetClipboardSequenceNumber()) return stale;
     if (protected_text()) return excluded;
     const auto pngFormat = RegisterClipboardFormatW(L"PNG");
-    if (IsClipboardFormatAvailable(CF_HDROP)) {
+    const bool has_files = IsClipboardFormatAvailable(CF_HDROP) != FALSE;
+    if (!has_files && (IsClipboardFormatAvailable(CF_BITMAP) || (pngFormat && IsClipboardFormatAvailable(pngFormat)))) {
+        int count{};
+        const auto status = read_text(nullptr, &count);
+        if (expected != GetClipboardSequenceNumber()) return stale;
+        if (status == ok) return unsupported;
+    }
+    if (has_files) {
         auto drop = static_cast<HDROP>(GetClipboardData(CF_HDROP));
         if (!drop) return unsupported;
         const UINT count = DragQueryFileW(drop, 0xffffffff, nullptr, 0);

@@ -105,6 +105,9 @@ public partial class MainWindow : Window
             RenderActivePorts();
             UpdateFileStatus();
             if (link != null && DesktopInput.UltaxDesktopReady() == 0) Cancel("Рабочий стол недоступен. Подключитесь заново.");
+            // Missing or delayed WM_CLIPBOARDUPDATE while minimized must not
+            // lose a copy. Only inspect the sequence number until it changes.
+            if (watching != null) LocalCopy(false);
             if (DesktopInput.NeedsCleanup && DesktopInput.UltaxDesktopReady() != 0) new DesktopInput().Release();
         };
         watchEdge.Tick += WatchEdge;
@@ -618,6 +621,7 @@ public partial class MainWindow : Window
                 if (link != session || session.Active != on) return;
                 if (initiating && !on) control?.Close();
                 if (!initiating) parkedCursor.OnGrantChanged(session, on);
+                if (!on && watching != null) LocalCopy(false);
                 Title = on ? "ULTAX KVM  ·  " + (initiating ? "Управление " : "Ввод от ") + peerName : "ULTAX KVM";
                 RefreshEdgeTimer();
                 if (initiating && on && (starting || control != null)) return;

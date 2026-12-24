@@ -46,7 +46,9 @@ internal static class NativeClip
 
 public partial class MainWindow
 {
+    private const int ClipboardAttempts = 16;
     private bool listening;
+    private ClipAccess? watching;
     private uint observedSequence;
     private int copyJob;
     private CancellationTokenSource? sharing;
@@ -62,26 +64,36 @@ public partial class MainWindow
         CancelDrag();
         if (listening) NativeClip.RemoveClipboardFormatListener(hwnd);
         listening = false;
+        watching = null;
         clipNote = "В этом сеансе передачи ещё не было.";
     }
 
     private void ConnectClipboard(Link session)
     {
-        session.AccessChanged += () => Dispatcher.InvokeAsync(() =>
+        session.AccessChanged += () =>
         {
-            if (link != session) return;
-            StopSharing();
-            sharing = new();
-            if (session.Access.Send)
+            // Capture the baseline when sharing becomes effective, not after a
+            // possibly busy dispatcher has processed the first local copy.
+            var access = session.Access;
+            uint baseline = access.Send ? NativeClip.GetClipboardSequenceNumber() : 0;
+            Dispatcher.InvokeAsync(() =>
             {
-                listening = NativeClip.AddClipboardFormatListener(hwnd);
-                observedSequence = NativeClip.GetClipboardSequenceNumber();
-                if (!listening) clipNote = "Автоматическая отправка недоступна. Используйте кнопку отправки.";
-            }
-            UpdateSharingIndicator();
-            if (session.SupportsFiles) RefreshEdgeTimer();
-            if (current == View.Clipboard) Switch(View.Clipboard);
-        });
+                if (link != session || session.Access != access) return;
+                StopSharing();
+                sharing = new();
+                if (access.Send)
+                {
+                    watching = access;
+                    observedSequence = baseline;
+                    listening = NativeClip.AddClipboardFormatListener(hwnd);
+                    if (!listening) clipNote = "Уведомления Windows недоступны. Программа проверяет новые копии по таймеру.";
+                    LocalCopy(false);
+                }
+                UpdateSharingIndicator();
+                if (session.SupportsFiles) RefreshEdgeTimer();
+                if (current == View.Clipboard) Switch(View.Clipboard);
+            });
+        };
         session.ClipStatus += text => Dispatcher.InvokeAsync(() =>
         {
             if (link == session) ClipNotice(text);
@@ -117,9 +129,9 @@ public partial class MainWindow
     private void LocalCopy(bool explicitSend)
     {
         var session = link;
-        if (session == null || (!listening && !explicitSend)) return;
+        if (session == null || watching == null && !explicitSend) return;
         var observed = session.Access;
-        if (!observed.Send) return;
+        if (!observed.Send || !explicitSend && watching != observed) return;
         uint seq = NativeClip.GetClipboardSequenceNumber();
         if (seq == 0 || (!explicitSend && seq == observedSequence)) return;
         observedSequence = seq;
@@ -129,8 +141,8 @@ public partial class MainWindow
     private async Task ShareCopy(Link session, ClipAccess access, uint sequence, int job, bool manual)
     {
         // Coalesce rapid copy notifications. Delayed clipboard rendering must not block input.
-        if (!manual) await Task.Delay(25);
-        for (int retry = 0; retry < 5; ++retry)
+        if (!manual) await Task.Delay(10);
+        for (int retry = 0; retry < ClipboardAttempts; ++retry)
         {
             if (session != link || copyJob != job || session.Access != access || DesktopInput.UltaxDesktopReady() == 0) return;
             if (session.SupportsV8 && sharing != null)
@@ -138,7 +150,8 @@ public partial class MainWindow
                 var token = sharing.Token;
                 var binary = await Task.Run(() => NativeClip.Binary(hwnd, sequence));
                 if (session != link || job != copyJob || token.IsCancellationRequested) return;
-                if (binary.Result == -1) { await Task.Delay(40); continue; }
+                if (binary.Result == -1) { await Task.Delay(60); continue; }
+                if (binary.Result == -2) { LocalCopy(false); return; }
                 if (binary.Result == -4) { ClipNotice("Ограничение — 32 файла и 32 МиБ на передачу."); return; }
                 if (binary.Data is { } bytes)
                 {
@@ -165,7 +178,8 @@ public partial class MainWindow
             }
             var result = await Task.Run(() => NativeClip.Read(hwnd, sequence));
             if (session != link || copyJob != job || session.Access != access) return;
-            if (result.Result == -1) { await Task.Delay(40); continue; }
+            if (result.Result == -1) { await Task.Delay(60); continue; }
+            if (result.Result == -2) { LocalCopy(false); return; }
             if (result.Text is string value)
             {
                 ClipNotice(session.OfferText(value, sequence, access)
@@ -187,13 +201,13 @@ public partial class MainWindow
     private async Task ApplyText(Link session, Delivery item)
     {
         int result = -1;
-        for (int retry = 0; retry < 5; ++retry)
+        for (int retry = 0; retry < ClipboardAttempts; ++retry)
         {
             if (session != link) return;
             if (!session.CanApply(item) || DesktopInput.UltaxDesktopReady() == 0) { result = -2; break; }
             result = NativeClip.UltaxWriteText(hwnd, item.Revision, item.Text, item.Text.Length);
             if (result != -1) break;
-            await Task.Delay(40);
+            await Task.Delay(60);
         }
         if (session != link) return;
         if (result == 1) observedSequence = NativeClip.GetClipboardSequenceNumber();
@@ -234,12 +248,12 @@ public partial class MainWindow
                 }
                 data = Encoding.Unicode.GetBytes(string.Join('\0', files) + "\0\0");
             }
-            for (int retry = 0; retry < 5; ++retry)
+            for (int retry = 0; retry < ClipboardAttempts; ++retry)
             {
                 if (session != link || token.IsCancellationRequested || !session.CanApply(item) ||
                     DesktopInput.UltaxDesktopReady() == 0) return;
                 int status = NativeClip.UltaxWriteBinary(hwnd, item.Revision, files == null ? 1 : 2, data, data.Length);
-                if (status == -1) { await Task.Delay(40, token); continue; }
+                if (status == -1) { await Task.Delay(60, token); continue; }
                 if (status != 1) break;
                 observedSequence = NativeClip.GetClipboardSequenceNumber();
                 applied = true;
@@ -300,8 +314,8 @@ public partial class MainWindow
         clipFeedback.Margin = new(0,12,0,0);
         AutomationProperties.SetLiveSetting(clipFeedback, AutomationLiveSetting.Polite);
         route.Children.Add(clipFeedback);
-        Section("Обычное копирование · Ctrl + C", session?.SupportsV8 == false ? "Второй ПК поддерживает только текст. Установите 0.1.2 на оба ПК." :
-            "Текст до 64 КиБ, изображения и до 32 локальных файлов. Предел буфера — 32 МиБ. Для крупных файлов используйте стык экранов. Перед копированием секретов выключите обмен.");
+        Section("Обычное копирование · Ctrl + C", session?.SupportsV8 == false ? "Второй ПК поддерживает только текст. Обновите оба ПК." :
+            "Текст и веб-ссылки до 64 КиБ, изображения и до 32 локальных файлов. Предел буфера — 32 МиБ. Для крупных файлов используйте стык экранов. Перед копированием секретов выключите обмен.");
         if (session == null || session.SupportsFiles) RenderFiles();
         else
         {
