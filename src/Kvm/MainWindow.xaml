@@ -23,7 +23,10 @@
           <StackPanel Orientation="Horizontal" Margin="21,0,0,0">
             <Image Width="25" Source="{StaticResource Logo}"/>
             <TextBlock Margin="10,0,0,0" FontWeight="Bold" FontSize="16">ULTAX <Run Foreground="#BCC2CC" FontWeight="Medium">KVM</Run></TextBlock>
-            <TextBlock x:Name="BuildLabel" Margin="12,1,0,0" FontSize="12" Foreground="{StaticResource Muted}"/>
+            <Button Style="{StaticResource Quiet}" Margin="6,0,0,0" Height="34" Click="UpdatesClick"
+                    WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="Версия и обновления" AutomationProperties.Name="Версия и обновления">
+              <TextBlock x:Name="BuildLabel" FontSize="12" Foreground="{StaticResource Muted}"/>
+            </Button>
           </StackPanel>
         </DockPanel>
       </Border>
@@ -32,6 +35,12 @@
         <Border BorderThickness="0,0,1,0" BorderBrush="{StaticResource Line}" Background="#121418">
           <DockPanel x:Name="Navigation" Margin="13,24,13,14">
             <StackPanel DockPanel.Dock="Bottom">
+              <Button x:Name="UpdatesNav" Style="{StaticResource Navigation}" Click="UpdatesClick" AutomationProperties.Name="Обновления">
+                <StackPanel Orientation="Horizontal">
+                  <Path Style="{StaticResource Icon}" Data="M10,1 V13 M5,8 L10,13 15,8 M2,13 V18 H18 V13"/>
+                  <TextBlock Margin="13,0,0,0">Обновления</TextBlock>
+                </StackPanel>
+              </Button>
               <Button x:Name="HelpNav" Style="{StaticResource Navigation}" Click="HelpClick" AutomationProperties.Name="Справка">
                 <StackPanel Orientation="Horizontal">
                   <Path Style="{StaticResource Icon}" Data="M19,10 A9,9 0 1 0 1,10 A9,9 0 1 0 19,10 M7.5,7 A2.6,2.4 0 1 1 11,9.4 Q10,10 10,11 M10,14 L10,14.3"/>

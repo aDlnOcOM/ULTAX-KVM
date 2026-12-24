@@ -20,7 +20,7 @@ public partial class MainWindow : Window
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
 
-    private enum View { Home, Connection, Options, Help, Edges, Profiles, Clipboard, Sound, Video }
+    private enum View { Home, Connection, Options, Help, Edges, Profiles, Clipboard, Sound, Video, Updates }
     private View current;
     private IPAddress[] addresses;
     private int selectedIp;
@@ -56,10 +56,7 @@ public partial class MainWindow : Window
             new((id, mask, vk) => DesktopInput.RegisterHotKey(hwnd, id, mask, vk),
             id => DesktopInput.UnregisterHotKey(hwnd, id));
         InitializeComponent();
-        var assembly = typeof(MainWindow).Assembly;
-        var version = Attribute.GetCustomAttribute(assembly, typeof(System.Reflection.AssemblyInformationalVersionAttribute))
-            as System.Reflection.AssemblyInformationalVersionAttribute;
-        BuildLabel.Text = "v" + (version?.InformationalVersion.Split('+')[0] ?? assembly.GetName().Version!.ToString(3));
+        BuildLabel.Text = "v" + InstalledVersion;
         Root.SizeChanged += (_, e) => AdaptLayout(e.NewSize);
         HomeNav.TabIndex = 0;
         ConnectNav.TabIndex = 1;
@@ -69,10 +66,11 @@ public partial class MainWindow : Window
         ClipboardNav.TabIndex = 5;
         AudioNav.TabIndex = 6;
         VideoNav.TabIndex = 7;
-        HelpNav.TabIndex = 8;
-        Action.TabIndex = 9;
-        EdgeLink.TabIndex = 10;
-        OtherMonitor.TabIndex = 11;
+        UpdatesNav.TabIndex = 8;
+        HelpNav.TabIndex = 9;
+        Action.TabIndex = 10;
+        EdgeLink.TabIndex = 11;
+        OtherMonitor.TabIndex = 12;
         addresses = preview ? [IPAddress.Parse("192.168.1.24")] : Lan.Addresses();
         if (!preview) LoadProfiles();
         LocalName.Text = preview ? "DESKTOP-A" : Environment.MachineName;
@@ -129,6 +127,7 @@ public partial class MainWindow : Window
                 return;
             }
             exiting = true;
+            StopUpdates();
             if (tray != null)
             {
                 Application.Current.SessionEnding -= EndSession;
@@ -260,13 +259,14 @@ public partial class MainWindow : Window
         CloseMonitorLabels();
         updateMapStatus = null;
         current = next;
-        var pages = new[] {HomeNav, ConnectNav, OptionsNav, HelpNav, EdgesNav, ProfilesNav, ClipboardNav, AudioNav, VideoNav};
+        var pages = new[] {HomeNav, ConnectNav, OptionsNav, HelpNav, EdgesNav, ProfilesNav, ClipboardNav, AudioNav, VideoNav, UpdatesNav};
         for (int i = 0; i < pages.Length; ++i) pages[i].Tag = (int)next == i ? "Current" : null;
         PageTitle.Text = next switch
         {
             View.Connection => "Подключение", View.Options => "Управление",
             View.Profiles => "Профили устройств", View.Clipboard => "Буфер обмена", View.Sound => "Общий звук",
             View.Video => "Трансляция",
+            View.Updates => "Версия и обновления",
             View.Help => "Справка", View.Edges => "Расположение экранов", _ => "Рабочее место"
         };
         bool home = next == View.Home;
@@ -336,6 +336,7 @@ public partial class MainWindow : Window
         if (next == View.Video) RenderVideo();
         if (next == View.Profiles) RenderProfiles();
         if (next == View.Help) RenderHelp();
+        if (next == View.Updates) RenderUpdates();
     }
 
     private TextBlock Text(string text, string style = "Note") =>
@@ -804,7 +805,8 @@ public partial class MainWindow : Window
 
     internal void PreviewPage(int page)
     {
-        if (page == 60) { PreviewPage(12); OpenProfilePicker(); }
+        if (page >= 64) PreviewUpdates(page);
+        else if (page == 60) { PreviewPage(12); OpenProfilePicker(); }
         else if (page == 61) OpenProfilePicker();
         else if (page == 62) { PreviewPage(12); ProfileIssue(selectedId, "Второй ПК не отвечает. Проверьте адрес и порт управления."); }
         else if (page == 63)

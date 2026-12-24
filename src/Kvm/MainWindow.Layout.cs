@@ -16,10 +16,10 @@ public partial class MainWindow
         Sidebar.Width = new(icons ? 66 : 205);
         Navigation.Margin = new(icons ? 7 : 13, shortWindow ? 6 : 24, icons ? 7 : 13, shortWindow ? 4 : 14);
         Button[] items = [HomeNav, ConnectNav, ProfilesNav, EdgesNav, OptionsNav,
-            ClipboardNav, AudioNav, VideoNav, HelpNav];
+            ClipboardNav, AudioNav, VideoNav, UpdatesNav, HelpNav];
         foreach (var item in items)
         {
-            item.Height = shortWindow ? 32 : 46;
+            item.Height = shortWindow ? (area.Height < 500 ? 29 : 32) : 46;
             item.Margin = new(0,0,0,shortWindow ? 2 : 5);
             item.Padding = new(icons ? 0 : 15,0,icons ? 0 : 15,0);
             item.HorizontalContentAlignment = icons ? HorizontalAlignment.Center : HorizontalAlignment.Left;
@@ -55,7 +55,7 @@ public partial class MainWindow
     internal void CheckNavigation()
     {
         foreach (var item in new[] { HomeNav, ConnectNav, ProfilesNav, EdgesNav, OptionsNav,
-            ClipboardNav, AudioNav, VideoNav, HelpNav })
+            ClipboardNav, AudioNav, VideoNav, UpdatesNav, HelpNav })
         {
             var panel = (StackPanel)item.Content;
             var icon = (FrameworkElement)panel.Children[0];

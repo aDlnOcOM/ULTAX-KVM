@@ -24,6 +24,8 @@ $libs = Join-Path "$sdk\Lib" $kit.Name
 $env:INCLUDE = "$($vc.FullName)\include;$inc\shared;$inc\ucrt;$inc\um;$inc\winrt;$inc\cppwinrt"
 $env:LIB = "$($vc.FullName)\lib\x64;$libs\ucrt\x64;$libs\um\x64"
 $compiler = Join-Path $vc.FullName 'bin\Hostx64\x64\cl.exe'
+& $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /EHsc /O2 /MT /guard:cf /Foout\update.obj .\src\native\update.cpp "/Fe$output\UltaxUpdate.exe" /link /DYNAMICBASE /NXCOMPAT
+if ($LASTEXITCODE) { throw 'Update worker build failed.' }
 & $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /EHsc /O2 /MT /LD /guard:cf /Foout\ .\src\native\input.cpp .\src\native\clipboard.cpp user32.lib gdi32.lib shell32.lib /link /DYNAMICBASE /NXCOMPAT /IMPLIB:out\UltaxInput.lib "/OUT:$output\UltaxInput.dll"
 if ($LASTEXITCODE) { throw 'Native build failed.' }
 & $compiler /nologo /std:c++20 /permissive- /utf-8 /W4 /WX /EHsc /O2 /MT /LD /guard:cf /Foout\audio.obj .\src\native\audio.cpp ole32.lib uuid.lib wtsapi32.lib /link /DYNAMICBASE /NXCOMPAT /IMPLIB:out\UltaxAudio.lib "/OUT:$output\UltaxAudio.dll"
@@ -89,10 +91,12 @@ foreach ($file in 'ULTAXKVM.exe', 'ULTAXKVM.dll', 'hostfxr.dll', 'hostpolicy.dll
     if ($file -notin $published) { throw "Missing standalone component: $file" }
 }
 $expected = $published + @(
+    'UltaxUpdate.exe', 'docs\package-files.txt',
     'UltaxInput.dll', 'UltaxAudio.dll', 'UltaxVideo.dll', 'UltaxCodec.dll',
     'README.md', 'LICENSE', 'docs\virtual-display.md', 'docs\release-notes.md',
     'docs\dotnet\LICENSE.TXT', 'docs\dotnet\THIRD-PARTY-NOTICES.TXT', 'docs\dotnet\WindowsDesktop-LICENSE.txt'
 )
+[IO.File]::WriteAllLines("$output\docs\package-files.txt", [string[]]($expected | ForEach-Object { $_.Replace('\', '/') } | Sort-Object), [Text.Encoding]::UTF8)
 $files = Get-ChildItem -LiteralPath $output -File -Force -Recurse |
     ForEach-Object { $_.FullName.Substring($output.Length + 1) }
 $mismatch = Compare-Object $expected $files

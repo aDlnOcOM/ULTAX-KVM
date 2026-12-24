@@ -27,6 +27,12 @@ public partial class MainWindow
 
     private void Quit()
     {
+        if (installingUpdate) return;
+        if (pendingUpdate != null)
+        {
+            _ = InstallUpdate(false);
+            return;
+        }
         quitting = true;
         Close();
     }
@@ -133,7 +139,8 @@ public partial class MainWindow
             if (connecting != null && session == link) Cancel("Соединение закрыто.");
         }));
         items.Add(new(""));
-        items.Add(new("Выйти", Quit));
+        items.Add(new(pendingUpdate == null ? "Версия и обновления" : "Обновление готово", () => OpenView(View.Updates)));
+        items.Add(new(pendingUpdate == null ? "Выйти" : "Выйти и обновить", Quit));
         return items;
     }
 

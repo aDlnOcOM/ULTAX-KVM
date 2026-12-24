@@ -54,7 +54,7 @@ public partial class MainWindow
 
     private void ActivateProfile(Guid id, bool background = false)
     {
-        if (!book.Items.TryGetValue(id, out var profile) || exiting) return;
+        if (!book.Items.TryGetValue(id, out var profile) || exiting || installingUpdate) return;
         if (background && (profile.Controller || profile.ProtectedPair == null || connecting != null)) return;
         if (!background) Reopen();
         var available = Lan.Addresses();

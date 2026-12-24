@@ -92,6 +92,7 @@ internal sealed class Profiles
 {
     public Guid LocalId { get; init; } = Guid.NewGuid();
     public int FormatVersion => 3;
+    public bool AutoUpdate { get; set; }
     public Settings Defaults { get; set; } = new();
     public Guid LastId { get; set; }
     public Dictionary<Guid, string> Hosts { get; init; } = [];

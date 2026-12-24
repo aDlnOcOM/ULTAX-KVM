@@ -257,6 +257,7 @@ internal static partial class SelfTest
         CheckClipboardConflicts();
         CheckDesktop();
         CheckPointer();
+        await CheckUpdates();
         CheckSensitivity();
         CheckTray();
         CheckEdges();
