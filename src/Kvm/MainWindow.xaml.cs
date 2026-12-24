@@ -763,8 +763,7 @@ public partial class MainWindow : Window
                 if (passage is Crossing crossing)
                 {
                     var point = DesktopEdge.Read(track);
-                    if (!point.Valid || point.Distance(crossing.Side) >= (track?.Depth ?? 1) ||
-                        track?.Segment(point.Along(crossing.Side)) < 0)
+                    if (!EdgeGate.StillAtEntry(point, crossing, track))
                     {
                         handoffs.Record(HandoffStep.LeftEdge, session, existingGrant, crossing.Side, started);
                         return;

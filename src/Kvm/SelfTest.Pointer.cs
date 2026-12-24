@@ -33,9 +33,23 @@ internal static partial class SelfTest
         Verify(!clipped.Begin() && !clipped.Ready, "refuse a centre clipped to the edge");
 
         var gate = new EdgeGate();
-        int? At(int x) => gate.Sample(new(1920, 1080, x, 450), Edge.Left, 0, 0);
-        Verify(At(3) == null && At(0) == null && At(5) == null && At(0) == null &&
-            At(6) == null && At(0) != null && At(0) == null, "a three pixel landing cannot bounce on the next sample");
+        foreach (var side in new[] { Edge.Left, Edge.Right, Edge.Top, Edge.Bottom })
+        {
+            ScreenPoint Point(int distance, int along = 450) => new(1920, 1080,
+                side switch { Edge.Left => distance, Edge.Right => 1919 - distance, _ => along },
+                side switch { Edge.Top => distance, Edge.Bottom => 1079 - distance, _ => along });
+            var seam = new EdgeTrack([screen], screen, side, [new(40, 500), new(650, 900)]);
+            var crossing = new Crossing(side, 0, seam.Offset(450)!.Value);
+            gate.Reset();
+            int? At(int x) => gate.Sample(Point(x), side, 0, 0, mapped: seam);
+            Verify(At(3) == null && At(0) == null && At(6) == null && At(0) == null &&
+                At(11) == null && At(0) == null && At(12) == null && At(0) != null && At(0) == null,
+                $"{side} landing tolerates recoil until 12 pixels, then returns once");
+            Verify(EdgeGate.StillAtEntry(Point(3), crossing, seam) && !EdgeGate.StillAtEntry(Point(4), crossing, seam) &&
+                !EdgeGate.StillAtEntry(Point(0, 550), crossing, seam) && !EdgeGate.StillAtEntry(Point(0, 720), crossing, seam) &&
+                !EdgeGate.StillAtEntry(default, crossing, seam) && !EdgeGate.StillAtEntry(Point(0, 12), crossing, null),
+                $"{side} grant tolerates small motion but rejects withdrawal, gap, another segment or corner");
+        }
         var screens = DesktopEdge.Inventory();
         if (screens.Length > 0)
         {

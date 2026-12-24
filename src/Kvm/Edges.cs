@@ -72,6 +72,30 @@ internal readonly record struct ScreenPoint(int Width, int Height, int X, int Y)
 // After a switch, cancellation or topology change the pointer must leave the edge.
 internal sealed class EdgeGate
 {
+    // Keep the 0.1.2 release distance independent of the landing position.
+    internal const int RearmDistance = 12;
+
+    // The peer has already positioned its cursor by the time the grant arrives.
+    // Tolerate small recoil at the original seam, but never cross a gap or
+    // a protected corner just because Windows still reports the same monitor.
+    internal static bool StillAtEntry(ScreenPoint point, Crossing crossing, EdgeTrack? mapped)
+    {
+        var side = crossing.Side;
+        if (!point.Valid || point.Distance(side) >= Math.Max(ScreenPoint.Inset + 1, mapped?.Depth ?? 1))
+            return false;
+        int along = point.Along(side);
+        if (mapped == null)
+            return InZone(along, point.Span(side), crossing.Guard, crossing.From, crossing.To);
+        if (mapped.Side != side) return false;
+        var landing = mapped.Landing(crossing.Offset);
+        int start = mapped.Point(landing.X, landing.Y).Along(side);
+        int segment = mapped.Segment(along);
+        return segment >= 0 && segment == mapped.Segment(start);
+    }
+
+    private static bool InZone(int along, int span, int guard, int from, int to) =>
+        along >= guard && span - along >= guard && along * 100 >= span * from && along * 100 <= span * to;
+
     private bool armed;
     private long? since;
     private EdgeTrack? track;
@@ -90,14 +114,13 @@ internal sealed class EdgeGate
         int along = point.Along(edge);
         // A landing in the 8 px shared strip must not trigger a delayed bounce.
         // Require a deliberate move away before allowing the reverse transfer.
-        if (distance >= Math.Max(ScreenPoint.Inset + 3, (track?.Depth ?? 1) + 4)) armed = true;
+        if (distance >= RearmDistance) armed = true;
         int span = point.Span(edge);
         int part = track?.Segment(along) ?? 0;
         if (part != segment) { since = null; segment = part; }
         // Mapped ranges have already applied the guard and percentages. For a
         // shared edge the percentages refer to the overlap, not the full panel.
-        bool outside = track == null && (along < guard || span - along < guard ||
-            along * 100 < span * from || along * 100 > span * to);
+        bool outside = track == null && !InZone(along, span, guard, from, to);
         if (!armed || distance >= (track?.Depth ?? 1) || part < 0 || outside)
         {
             since = null;

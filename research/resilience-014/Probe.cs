@@ -276,7 +276,11 @@ internal static partial class SelfTest
         bool after5 = At(0, 1032) != null;
         At(6, 1040);
         bool after6 = At(0, 1048) != null;
-        Console.WriteLine($"edge consumed={first} retries-in-125-polls={retries} rearm-5px={after5} rearm-6px={after6}");
+        At(11, 1056);
+        bool after11 = At(0, 1064) != null;
+        At(12, 1072);
+        bool after12 = At(0, 1080) != null;
+        Console.WriteLine($"edge consumed={first} retries-in-125-polls={retries} rearm-5px={after5} rearm-6px={after6} rearm-11px={after11} rearm-12px={after12}");
         var marker = new CursorPark.Offer(1, Edge.Left, 0, 520, 42, 1000);
         var cursor = new DesktopEdge.CursorInfo { Flags = 1, Cursor = 1, X = 0, Y = 520 };
         Console.WriteLine($"park 750ms={marker.Matches(cursor, 42, 1750)} 751ms={marker.Matches(cursor, 42, 1751)} focus-change={marker.Matches(cursor, 43, 1001)}");
